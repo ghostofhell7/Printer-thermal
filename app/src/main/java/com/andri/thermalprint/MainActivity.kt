@@ -308,7 +308,11 @@ class MainActivity : AppCompatActivity() {
         .replace('\u2013', '-').replace('\u2014', '-')
         .replace("\u2026", "...").replace('\u2022', '-').replace('\u00A0', ' ')
 
-    private fun buildJob(): ByteArray {
+    private fun currentParas(): List<Para> =
+    tvPreview.text.toString().split("\n").dropLastWhile { it.isEmpty() }
+        .mapIndexed { i, t -> Para(t, paras.getOrNull(i)?.bold ?: false, paras.getOrNull(i)?.align ?: 0) }
+
+private fun buildJob(list: List<Para>): ByteArray {
         val paper = papers[spWidth.selectedItemPosition]
         val fontB = spFont.selectedItemPosition == 1
         val (wm, hm) = sizes[spSize.selectedItemPosition].second
@@ -329,7 +333,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        for (p in paras) {
+        for (p in list) {
             val bold = when (boldMode) { 1 -> true; 2 -> false; else -> p.bold }
             out.write(byteArrayOf(0x1B, 0x61, p.align.toByte()))                  // ESC a rata teks
             out.write(byteArrayOf(0x1B, 0x45, (if (bold) 1 else 0).toByte()))     // ESC E tebal
@@ -346,7 +350,8 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun doPrint() {
-        if (paras.isEmpty()) { toast("Pilih file Word dulu"); return }
+        val list = currentParas()
+if (list.isEmpty()) { toast("Pilih file Word atau ketik teks dulu"); return }
         val wifi = isWifi()
         val ip = etIp.text.toString().trim()
         val port = etPort.text.toString().trim().toIntOrNull() ?: 9100
@@ -358,7 +363,7 @@ class MainActivity : AppCompatActivity() {
         Thread {
             var conn: Closeable? = null
             try {
-                val data = buildJob()
+                val data = buildJob(list)
                 val os: OutputStream
                 if (wifi) {
                     val s = Socket()
