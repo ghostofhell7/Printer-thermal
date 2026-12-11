@@ -1,0 +1,387 @@
+package com.andri.thermalprint
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.File
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.UUID
+import java.util.zip.ZipInputStream
+
+class MainActivity : AppCompatActivity() {
+
+    // align: 0 kiri, 1 tengah, 2 kanan
+    data class Para(val text: String, val bold: Boolean, val align: Int)
+    data class Paper(val name: String, val colsA: Int, val colsB: Int, val dots: Int)
+
+    private val papers = listOf(Paper("58 mm", 32, 42, 384), Paper("80 mm", 48, 64, 576))
+    private val sizes = listOf(
+        "Normal" to (1 to 1), "Tinggi 2x" to (1 to 2),
+        "Lebar 2x" to (2 to 1), "Besar 2x2" to (2 to 2)
+    )
+    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+    private var paras: List<Para> = emptyList()
+    private var devices: List<BluetoothDevice> = emptyList()
+
+    private lateinit var tvPreview: TextView
+    private lateinit var tvLogo: TextView
+    private lateinit var spConn: Spinner
+    private lateinit var spPrinter: Spinner
+    private lateinit var spWidth: Spinner
+    private lateinit var spFont: Spinner
+    private lateinit var spSize: Spinner
+    private lateinit var spBold: Spinner
+    private lateinit var etIp: EditText
+    private lateinit var etPort: EditText
+    private lateinit var cbLogo: CheckBox
+    private lateinit var cbCut: CheckBox
+
+    private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadDocx(uri)
+    }
+    private val pickLogo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) saveLogo(uri)
+    }
+    private val askPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) loadPrinters() else toast("Izin Bluetooth diperlukan untuk printer Bluetooth")
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        tvPreview = findViewById(R.id.tvPreview)
+        tvLogo = findViewById(R.id.tvLogo)
+        spConn = findViewById(R.id.spConn)
+        spPrinter = findViewById(R.id.spPrinter)
+        spWidth = findViewById(R.id.spWidth)
+        spFont = findViewById(R.id.spFont)
+        spSize = findViewById(R.id.spSize)
+        spBold = findViewById(R.id.spBold)
+        etIp = findViewById(R.id.etIp)
+        etPort = findViewById(R.id.etPort)
+        cbLogo = findViewById(R.id.cbLogo)
+        cbCut = findViewById(R.id.cbCut)
+
+        spConn.items(listOf("Bluetooth", "WiFi / LAN (IP:port)"))
+        spWidth.items(papers.map { it.name })
+        spFont.items(listOf("Font A (normal)", "Font B (kecil, lebih muat)"))
+        spSize.items(sizes.map { it.first })
+        spBold.items(listOf("Sesuai dokumen", "Semua tebal", "Tanpa tebal"))
+
+        val prefs = getSharedPreferences("p", MODE_PRIVATE)
+        spConn.setSelection(prefs.getInt("conn", 0))
+        spWidth.setSelection(prefs.getInt("width", 0))
+        spFont.setSelection(prefs.getInt("font", 0))
+        spSize.setSelection(prefs.getInt("size", 0))
+        spBold.setSelection(prefs.getInt("bold", 0))
+        etIp.setText(prefs.getString("ip", ""))
+        etPort.setText(prefs.getString("port", "9100"))
+        cbLogo.isChecked = prefs.getBoolean("useLogo", false)
+        cbCut.isChecked = prefs.getBoolean("cut", false)
+
+        spConn.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) = updateConnUi()
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        updateConnUi()
+        updateLogoLabel()
+
+        findViewById<Button>(R.id.btnPick).setOnClickListener {
+            pickFile.launch(arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+        }
+        findViewById<Button>(R.id.btnLogo).setOnClickListener { pickLogo.launch(arrayOf("image/*")) }
+        findViewById<Button>(R.id.btnPrint).setOnClickListener { doPrint() }
+
+        if (hasBtPermission()) loadPrinters() else askPerm.launch(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+
+    private fun Spinner.items(list: List<String>) {
+        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, list)
+    }
+
+    private fun isWifi() = spConn.selectedItemPosition == 1
+
+    private fun updateConnUi() {
+        findViewById<View>(R.id.layoutBt).visibility = if (isWifi()) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.layoutWifi).visibility = if (isWifi()) View.VISIBLE else View.GONE
+    }
+
+    private fun hasBtPermission() =
+        Build.VERSION.SDK_INT < 31 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun loadPrinters() {
+        val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        devices = adapter?.bondedDevices?.toList() ?: emptyList()
+        val names = if (devices.isEmpty()) listOf("(belum ada printer ter-pair)") else devices.map { it.name ?: it.address }
+        spPrinter.items(names)
+        val last = getSharedPreferences("p", MODE_PRIVATE).getString("btAddr", null)
+        val idx = devices.indexOfFirst { it.address == last }
+        if (idx >= 0) spPrinter.setSelection(idx)
+    }
+
+    private fun savePrefs() {
+        getSharedPreferences("p", MODE_PRIVATE).edit()
+            .putInt("conn", spConn.selectedItemPosition)
+            .putInt("width", spWidth.selectedItemPosition)
+            .putInt("font", spFont.selectedItemPosition)
+            .putInt("size", spSize.selectedItemPosition)
+            .putInt("bold", spBold.selectedItemPosition)
+            .putString("ip", etIp.text.toString().trim())
+            .putString("port", etPort.text.toString().trim())
+            .putBoolean("useLogo", cbLogo.isChecked)
+            .putBoolean("cut", cbCut.isChecked)
+            .putString("btAddr", devices.getOrNull(spPrinter.selectedItemPosition)?.address)
+            .apply()
+    }
+
+    // ---------- Baca .docx ----------
+
+    private fun loadDocx(uri: Uri) {
+        try {
+            contentResolver.openInputStream(uri)!!.use { paras = extractDocx(ZipInputStream(it)) }
+            showPreview()
+        } catch (e: Exception) {
+            toast("Gagal membaca file: ${e.message}")
+        }
+    }
+
+    private fun attr(p: XmlPullParser, name: String): String {
+        for (i in 0 until p.attributeCount) if (p.getAttributeName(i) == name) return p.getAttributeValue(i)
+        return ""
+    }
+
+    private fun extractDocx(zip: ZipInputStream): List<Para> {
+        var entry = zip.nextEntry
+        while (entry != null && entry.name != "word/document.xml") entry = zip.nextEntry
+        if (entry == null) return emptyList()
+        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
+        parser.setInput(zip, "UTF-8")
+
+        val result = mutableListOf<Para>()
+        val text = StringBuilder()
+        var boldChars = 0
+        var heading = false
+        var align = 0
+        var inRun = false
+        var runBold = false
+
+        var ev = parser.eventType
+        while (ev != XmlPullParser.END_DOCUMENT) {
+            when (ev) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "p" -> { text.setLength(0); boldChars = 0; heading = false; align = 0 }
+                    "pStyle" -> {
+                        val v = attr(parser, "val").lowercase()
+                        if (v.startsWith("heading") || v == "title") heading = true
+                    }
+                    "jc" -> when (attr(parser, "val")) { "center" -> align = 1; "right", "end" -> align = 2 }
+                    "r" -> { inRun = true; runBold = false }
+                    "b" -> if (inRun) { val v = attr(parser, "val"); runBold = v != "0" && v != "false" }
+                    "t" -> { val t = parser.nextText(); text.append(t); if (runBold) boldChars += t.length }
+                    "tab" -> if (inRun) text.append("    ")
+                    "br" -> if (inRun) text.append('\n')
+                }
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "r" -> inRun = false
+                    "p" -> {
+                        val bold = heading || (text.isNotBlank() && boldChars * 2 >= text.length)
+                        for (line in text.toString().split("\n")) result.add(Para(line, bold, align))
+                    }
+                }
+            }
+            ev = parser.next()
+        }
+        return result
+    }
+
+    private fun showPreview() {
+        val sb = SpannableStringBuilder()
+        for (p in paras) {
+            val s = sb.length
+            sb.append(p.text).append('\n')
+            if (p.bold) sb.setSpan(StyleSpan(Typeface.BOLD), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        tvPreview.text = if (paras.isEmpty()) "(dokumen kosong)" else sb
+    }
+
+    // ---------- Logo ----------
+
+    private val logoFile get() = File(filesDir, "logo.png")
+
+    private fun saveLogo(uri: Uri) {
+        try {
+            var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }
+            if (bmp.width > 1200) bmp = Bitmap.createScaledBitmap(bmp, 1200, bmp.height * 1200 / bmp.width, true)
+            logoFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            cbLogo.isChecked = true
+            updateLogoLabel()
+        } catch (e: Exception) {
+            toast("Gagal memuat logo: ${e.message}")
+        }
+    }
+
+    private fun updateLogoLabel() {
+        tvLogo.text = if (logoFile.exists()) "Logo tersimpan" else "Belum ada logo"
+    }
+
+    // Ubah gambar jadi bitmap hitam-putih (perintah raster GS v 0), lebar 60% kertas
+    private fun logoBytes(paperDots: Int): ByteArray? {
+        if (!logoFile.exists()) return null
+        val src = BitmapFactory.decodeFile(logoFile.path) ?: return null
+        val w = (paperDots * 0.6).toInt() / 8 * 8
+        val h = (src.height * w.toFloat() / src.width).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createScaledBitmap(src, w, h, true)
+        val bpr = w / 8
+        val out = ByteArrayOutputStream()
+        var y = 0
+        while (y < h) {
+            val rows = minOf(64, h - y)
+            out.write(byteArrayOf(0x1D, 0x76, 0x30, 0x00,
+                (bpr and 0xFF).toByte(), (bpr shr 8).toByte(),
+                (rows and 0xFF).toByte(), (rows shr 8).toByte()))
+            for (r in 0 until rows) for (bx in 0 until bpr) {
+                var b = 0
+                for (bit in 0 until 8) {
+                    val px = bmp.getPixel(bx * 8 + bit, y + r)
+                    val lum = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
+                    if (Color.alpha(px) > 128 && lum < 128) b = b or (0x80 shr bit)
+                }
+                out.write(b)
+            }
+            y += rows
+        }
+        return out.toByteArray()
+    }
+
+    // ---------- Susun data cetak ----------
+
+    private fun wrap(src: String, w: Int): String {
+        val out = StringBuilder()
+        var l = src.trimEnd()
+        if (l.isEmpty()) return "\n"
+        while (l.length > w) {
+            var cut = l.lastIndexOf(' ', w)
+            if (cut <= 0) cut = w
+            out.append(l.substring(0, cut).trimEnd()).append('\n')
+            l = l.substring(cut).trimStart()
+        }
+        out.append(l).append('\n')
+        return out.toString()
+    }
+
+    private fun clean(s: String) = s
+        .replace('\u2019', '\'').replace('\u2018', '\'')
+        .replace('\u201C', '"').replace('\u201D', '"')
+        .replace('\u2013', '-').replace('\u2014', '-')
+        .replace("\u2026", "...").replace('\u2022', '-').replace('\u00A0', ' ')
+
+    private fun buildJob(): ByteArray {
+        val paper = papers[spWidth.selectedItemPosition]
+        val fontB = spFont.selectedItemPosition == 1
+        val (wm, hm) = sizes[spSize.selectedItemPosition].second
+        val cols = (if (fontB) paper.colsB else paper.colsA) / wm
+        val boldMode = spBold.selectedItemPosition
+        val out = ByteArrayOutputStream()
+
+        out.write(byteArrayOf(0x1B, 0x40))                                        // ESC @ reset
+        out.write(byteArrayOf(0x1B, 0x4D, (if (fontB) 1 else 0).toByte()))        // ESC M pilih font
+        out.write(byteArrayOf(0x1D, 0x21, (((wm - 1) shl 4) or (hm - 1)).toByte())) // GS ! ukuran
+
+        if (cbLogo.isChecked) {
+            logoBytes(paper.dots)?.let {
+                out.write(byteArrayOf(0x1B, 0x61, 1))   // tengah
+                out.write(it)
+                out.write(byteArrayOf(0x1B, 0x61, 0))
+                out.write("\n".toByteArray())
+            }
+        }
+
+        for (p in paras) {
+            val bold = when (boldMode) { 1 -> true; 2 -> false; else -> p.bold }
+            out.write(byteArrayOf(0x1B, 0x61, p.align.toByte()))                  // ESC a rata teks
+            out.write(byteArrayOf(0x1B, 0x45, (if (bold) 1 else 0).toByte()))     // ESC E tebal
+            out.write(clean(wrap(p.text, cols)).toByteArray(Charsets.ISO_8859_1))
+        }
+
+        out.write(byteArrayOf(0x1B, 0x45, 0, 0x1B, 0x61, 0, 0x1D, 0x21, 0))       // reset gaya
+        out.write("\n\n\n\n".toByteArray())
+        if (cbCut.isChecked) out.write(byteArrayOf(0x1D, 0x56, 0x42, 0x00))        // potong kertas
+        return out.toByteArray()
+    }
+
+    // ---------- Kirim ke printer ----------
+
+    @SuppressLint("MissingPermission")
+    private fun doPrint() {
+        if (paras.isEmpty()) { toast("Pilih file Word dulu"); return }
+        val wifi = isWifi()
+        val ip = etIp.text.toString().trim()
+        val port = etPort.text.toString().trim().toIntOrNull() ?: 9100
+        val device = devices.getOrNull(spPrinter.selectedItemPosition)
+        if (wifi && ip.isEmpty()) { toast("Isi IP printer dulu"); return }
+        if (!wifi && device == null) { toast("Pair printer di pengaturan Bluetooth dulu"); return }
+        savePrefs()
+
+        Thread {
+            var conn: Closeable? = null
+            try {
+                val data = buildJob()
+                val os: OutputStream
+                if (wifi) {
+                    val s = Socket()
+                    s.connect(InetSocketAddress(ip, port), 5000)
+                    conn = s
+                    os = s.getOutputStream()
+                } else {
+                    val s = device!!.createRfcommSocketToServiceRecord(sppUuid)
+                    s.connect()
+                    conn = s
+                    os = s.outputStream
+                }
+                os.write(data)
+                os.flush()
+                Thread.sleep(1500)
+                runOnUiThread { toast("Selesai dicetak") }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Gagal print: ${e.message}") }
+            } finally {
+                try { conn?.close() } catch (_: Exception) {}
+            }
+        }.start()
+    }
+
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+}
