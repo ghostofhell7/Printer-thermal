@@ -60,7 +60,7 @@
         android:layout_height="wrap_content" android:layout_marginTop="8dp"
         android:background="#F2F2F2" android:padding="8dp" android:fontFamily="monospace"
         android:textSize="12sp" android:maxLines="20" android:ellipsize="end"
-        android:gravity="top" android:minLines="8" /> 
+        android:gravity="top" android:minLines="8" />
 
     <Button android:id="@+id/btnPrint" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="PRINT" />
