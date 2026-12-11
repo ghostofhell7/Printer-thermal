@@ -7,7 +7,9 @@ import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -54,7 +56,7 @@ class MainActivity : AppCompatActivity() {
     private var paras: List<Para> = emptyList()
     private var devices: List<BluetoothDevice> = emptyList()
 
-    private lateinit var tvPreview: TextView
+    private lateinit var tvPreview: EditText
     private lateinit var tvLogo: TextView
     private lateinit var spConn: Spinner
     private lateinit var spPrinter: Spinner
@@ -81,6 +83,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         tvPreview = findViewById(R.id.tvPreview)
+        tvPreview.setText("")
+        tvPreview.hint = "Pilih file Word, atau ketik/edit teks di sini"
         tvLogo = findViewById(R.id.tvLogo)
         spConn = findViewById(R.id.spConn)
         spPrinter = findViewById(R.id.spPrinter)
@@ -95,7 +99,7 @@ class MainActivity : AppCompatActivity() {
 
         spConn.items(listOf("Bluetooth", "WiFi / LAN (IP:port)"))
         spWidth.items(papers.map { it.name })
-        spFont.items(listOf("Font A (normal)", "Font B (kecil, lebih muat)"))
+        spFont.items(listOf("Font A (bawaan printer)", "Font B (bawaan, kecil)", "Gambar: Mesin tik (mirip struk)", "Gambar: Serif", "Gambar: Monospace"))
         spSize.items(sizes.map { it.first })
         spBold.items(listOf("Sesuai dokumen", "Semua tebal", "Tanpa tebal"))
 
@@ -234,7 +238,7 @@ class MainActivity : AppCompatActivity() {
             sb.append(p.text).append('\n')
             if (p.bold) sb.setSpan(StyleSpan(Typeface.BOLD), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
-        tvPreview.text = if (paras.isEmpty()) "(dokumen kosong)" else sb
+        tvPreview.setText(sb)
     }
 
     // ---------- Logo ----------
@@ -264,6 +268,13 @@ class MainActivity : AppCompatActivity() {
         val w = (paperDots * 0.6).toInt() / 8 * 8
         val h = (src.height * w.toFloat() / src.width).toInt().coerceAtLeast(1)
         val bmp = Bitmap.createScaledBitmap(src, w, h, true)
+        return rasterBytes(bmp, 128)
+    }
+
+    // Bitmap -> perintah raster GS v 0 (lebar bitmap harus kelipatan 8)
+    private fun rasterBytes(bmp: Bitmap, threshold: Int): ByteArray {
+        val w = bmp.width
+        val h = bmp.height
         val bpr = w / 8
         val out = ByteArrayOutputStream()
         var y = 0
@@ -277,11 +288,69 @@ class MainActivity : AppCompatActivity() {
                 for (bit in 0 until 8) {
                     val px = bmp.getPixel(bx * 8 + bit, y + r)
                     val lum = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
-                    if (Color.alpha(px) > 128 && lum < 128) b = b or (0x80 shr bit)
+                    if (Color.alpha(px) > 128 && lum < threshold) b = b or (0x80 shr bit)
                 }
                 out.write(b)
             }
             y += rows
+        }
+        return out.toByteArray()
+    }
+
+    // Potong teks sesuai lebar piksel
+    private fun wrapPx(src: String, paint: Paint, maxW: Float): List<String> {
+        val res = mutableListOf<String>()
+        var l = src.trimEnd()
+        while (l.isNotEmpty() && paint.measureText(l) > maxW) {
+            var n = paint.breakText(l, true, maxW, null)
+            if (n <= 0) n = 1
+            var cut = l.lastIndexOf(' ', n)
+            if (cut <= 0) cut = n
+            res.add(l.substring(0, cut).trimEnd())
+            l = l.substring(cut).trimStart()
+        }
+        res.add(l)
+        return res
+    }
+
+    // Mode gambar: teks digambar dengan font Android lalu dicetak sebagai bitmap
+    private fun textImageBytes(list: List<Para>, paper: Paper, wm: Int, hm: Int, boldMode: Int, fontIdx: Int): ByteArray {
+        val dots = paper.dots
+        val paint = Paint().apply {
+            isAntiAlias = true
+            color = Color.BLACK
+            typeface = when (fontIdx) {
+                2 -> Typeface.create("serif-monospace", Typeface.NORMAL)
+                3 -> Typeface.SERIF
+                else -> Typeface.MONOSPACE
+            }
+        }
+        val colsEff = paper.colsA / wm
+        paint.textSize = 100f
+        paint.textSize = 100f * (dots.toFloat() / colsEff) / paint.measureText("0")
+        val vs = hm.toFloat() / wm
+        val fm = paint.fontMetrics
+        val lineH = Math.ceil(((fm.descent - fm.ascent) * vs).toDouble()).toInt().coerceAtLeast(8) + 2
+
+        val out = ByteArrayOutputStream()
+        for (p in list) {
+            val bold = when (boldMode) { 1 -> true; 2 -> false; else -> p.bold }
+            paint.isFakeBoldText = bold
+            val lines = if (p.text.isBlank()) listOf("") else wrapPx(p.text, paint, dots.toFloat())
+            for (line in lines) {
+                val bmp = Bitmap.createBitmap(dots, lineH, Bitmap.Config.ARGB_8888)
+                val c = Canvas(bmp)
+                c.drawColor(Color.WHITE)
+                if (line.isNotEmpty()) {
+                    val tw = paint.measureText(line)
+                    val x = when (p.align) { 1 -> (dots - tw) / 2f; 2 -> dots - tw; else -> 0f }
+                    c.save()
+                    c.scale(1f, vs)
+                    c.drawText(line, x, -fm.ascent, paint)
+                    c.restore()
+                }
+                out.write(rasterBytes(bmp, 170))
+            }
         }
         return out.toByteArray()
     }
@@ -308,11 +377,12 @@ class MainActivity : AppCompatActivity() {
         .replace('\u2013', '-').replace('\u2014', '-')
         .replace("\u2026", "...").replace('\u2022', '-').replace('\u00A0', ' ')
 
+    // Teks hasil edit di layar; tebal/rata teks diambil dari dokumen asli menurut nomor baris
     private fun currentParas(): List<Para> =
-    tvPreview.text.toString().split("\n").dropLastWhile { it.isEmpty() }
-        .mapIndexed { i, t -> Para(t, paras.getOrNull(i)?.bold ?: false, paras.getOrNull(i)?.align ?: 0) }
+        tvPreview.text.toString().split("\n").dropLastWhile { it.isEmpty() }
+            .mapIndexed { i, t -> Para(t, paras.getOrNull(i)?.bold ?: false, paras.getOrNull(i)?.align ?: 0) }
 
-private fun buildJob(list: List<Para>): ByteArray {
+    private fun buildJob(list: List<Para>): ByteArray {
         val paper = papers[spWidth.selectedItemPosition]
         val fontB = spFont.selectedItemPosition == 1
         val (wm, hm) = sizes[spSize.selectedItemPosition].second
@@ -333,7 +403,9 @@ private fun buildJob(list: List<Para>): ByteArray {
             }
         }
 
-        for (p in list) {
+        if (spFont.selectedItemPosition >= 2) {
+            out.write(textImageBytes(list, paper, wm, hm, boldMode, spFont.selectedItemPosition))
+        } else for (p in list) {
             val bold = when (boldMode) { 1 -> true; 2 -> false; else -> p.bold }
             out.write(byteArrayOf(0x1B, 0x61, p.align.toByte()))                  // ESC a rata teks
             out.write(byteArrayOf(0x1B, 0x45, (if (bold) 1 else 0).toByte()))     // ESC E tebal
@@ -351,7 +423,7 @@ private fun buildJob(list: List<Para>): ByteArray {
     @SuppressLint("MissingPermission")
     private fun doPrint() {
         val list = currentParas()
-if (list.isEmpty()) { toast("Pilih file Word atau ketik teks dulu"); return }
+        if (list.isEmpty()) { toast("Pilih file Word atau ketik teks dulu"); return }
         val wifi = isWifi()
         val ip = etIp.text.toString().trim()
         val port = etPort.text.toString().trim().toIntOrNull() ?: 9100
