@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -23,6 +25,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -68,9 +71,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etPort: EditText
     private lateinit var cbLogo: CheckBox
     private lateinit var cbCut: CheckBox
+    private lateinit var layoutDb: LinearLayout
+    private lateinit var spTable: Spinner
+    private lateinit var spDbFmt: Spinner
 
     private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadDocx(uri)
+    }
+    private val pickDb = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadDb(uri)
     }
     private val pickLogo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) saveLogo(uri)
@@ -84,7 +93,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         tvPreview = findViewById(R.id.tvPreview)
         tvPreview.setText("")
-        tvPreview.hint = "Pilih file Word, atau ketik/edit teks di sini"
+        tvPreview.hint = "Pilih file Word/database, atau ketik/edit teks di sini"
         tvLogo = findViewById(R.id.tvLogo)
         spConn = findViewById(R.id.spConn)
         spPrinter = findViewById(R.id.spPrinter)
@@ -96,6 +105,29 @@ class MainActivity : AppCompatActivity() {
         etPort = findViewById(R.id.etPort)
         cbLogo = findViewById(R.id.cbLogo)
         cbCut = findViewById(R.id.cbCut)
+
+        // Kontrol database dibuat lewat kode, disisipkan di bawah tombol pilih file Word
+        val root = findViewById<View>(R.id.btnPick).parent as LinearLayout
+        val btnDb = Button(this).apply { text = "Pilih file database (.db)" }
+        layoutDb = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        spTable = Spinner(this)
+        spDbFmt = Spinner(this)
+        layoutDb.addView(TextView(this).apply { text = "Tabel database" })
+        layoutDb.addView(spTable)
+        layoutDb.addView(TextView(this).apply { text = "Format data" })
+        layoutDb.addView(spDbFmt)
+        root.addView(btnDb, 1)
+        root.addView(layoutDb, 2)
+        spDbFmt.items(listOf("Per data (nama: nilai)", "Satu baris per data (dipisah |)"))
+        val reload = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (layoutDb.visibility == View.VISIBLE) loadTable()
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        spTable.onItemSelectedListener = reload
+        spDbFmt.onItemSelectedListener = reload
+        btnDb.setOnClickListener { pickDb.launch(arrayOf("*/*")) }
 
         spConn.items(listOf("Bluetooth", "WiFi / LAN (IP:port)"))
         spWidth.items(papers.map { it.name })
@@ -176,6 +208,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadDocx(uri: Uri) {
         try {
             contentResolver.openInputStream(uri)!!.use { paras = extractDocx(ZipInputStream(it)) }
+            layoutDb.visibility = View.GONE
             showPreview()
         } catch (e: Exception) {
             toast("Gagal membaca file: ${e.message}")
@@ -239,6 +272,73 @@ class MainActivity : AppCompatActivity() {
             if (p.bold) sb.setSpan(StyleSpan(Typeface.BOLD), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         tvPreview.setText(sb)
+    }
+
+    // ---------- Baca database SQLite (.db) ----------
+
+    private val dbFile get() = File(cacheDir, "import.db")
+
+    private fun loadDb(uri: Uri) {
+        try {
+            contentResolver.openInputStream(uri)!!.use { input ->
+                dbFile.outputStream().use { input.copyTo(it) }
+            }
+            val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
+            val tables = mutableListOf<String>()
+            db.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type IN ('table','view') " +
+                    "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'android_%' ORDER BY name", null
+            ).use { c -> while (c.moveToNext()) tables.add(c.getString(0)) }
+            db.close()
+            if (tables.isEmpty()) { toast("Tidak ada tabel di database ini"); return }
+            spTable.items(tables)
+            layoutDb.visibility = View.VISIBLE
+            loadTable()
+        } catch (e: Exception) {
+            toast("Gagal membuka database: ${e.message}")
+        }
+    }
+
+    private fun loadTable() {
+        val table = spTable.selectedItem as? String ?: return
+        try {
+            val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
+            val out = mutableListOf<Para>()
+            val max = 200
+            var count = 0
+            var more = false
+            val oneLine = spDbFmt.selectedItemPosition == 1
+            db.rawQuery("SELECT * FROM \"" + table.replace("\"", "\"\"") + "\" LIMIT " + (max + 1), null).use { c ->
+                val names = c.columnNames
+                if (oneLine) out.add(Para(names.joinToString(" | "), true, 0))
+                while (c.moveToNext()) {
+                    if (count == max) { more = true; break }
+                    count++
+                    val vals = names.indices.map { i ->
+                        when (c.getType(i)) {
+                            Cursor.FIELD_TYPE_NULL -> ""
+                            Cursor.FIELD_TYPE_BLOB -> "[data]"
+                            else -> c.getString(i) ?: ""
+                        }
+                    }
+                    if (oneLine) {
+                        out.add(Para(vals.joinToString(" | "), false, 0))
+                    } else {
+                        for (i in names.indices) {
+                            if (vals[i].isNotEmpty()) out.add(Para(names[i] + ": " + vals[i], false, 0))
+                        }
+                        out.add(Para("--------------------------------", false, 0))
+                    }
+                }
+            }
+            db.close()
+            if (more) out.add(Para("(hanya $max data pertama)", false, 0))
+            if (out.isEmpty()) out.add(Para("(tabel kosong)", false, 0))
+            paras = out
+            showPreview()
+        } catch (e: Exception) {
+            toast("Gagal membaca tabel: ${e.message}")
+        }
     }
 
     // ---------- Logo ----------
@@ -423,7 +523,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("MissingPermission")
     private fun doPrint() {
         val list = currentParas()
-        if (list.isEmpty()) { toast("Pilih file Word atau ketik teks dulu"); return }
+        if (list.isEmpty()) { toast("Pilih file Word/database atau ketik teks dulu"); return }
         val wifi = isWifi()
         val ip = etIp.text.toString().trim()
         val port = etPort.text.toString().trim().toIntOrNull() ?: 9100
