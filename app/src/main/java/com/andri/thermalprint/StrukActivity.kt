@@ -9,17 +9,29 @@ import android.bluetooth.BluetoothSocket
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.Window
@@ -27,8 +39,11 @@ import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -36,6 +51,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,23 +66,68 @@ class StrukActivity : AppCompatActivity() {
 
     companion object {
         const val TEXT = 0
+        const val IMAGE = 3
+        const val SPECIAL = 14
         const val LINE = 15
         const val TWO = 16
-        const val MAX = 10
+        const val MAX = 15
     }
+
+    private class Sz(val name: String, val w: Int, val h: Int, val fontB: Boolean)
 
     private class Line(
         var kind: Int,
-        var text: String,
-        var right: String,
-        var bold: Boolean,
-        var big: Boolean,
-        var align: Int
-    )
+        var text: String = "",
+        var right: String = "",
+        var bold: Boolean = false,
+        var under: Boolean = false,
+        var ital: Boolean = false,
+        var size: Int = 1,
+        var align: Int = 0,
+        var rbold: Boolean = false,
+        var runder: Boolean = false,
+        var rsize: Int = 1,
+        var font: String = "sys:sans-serif",
+        var justify: Boolean = true,
+        var dither: Boolean = false
+    ) {
+        fun dup() = Line(kind, text, right, bold, under, ital, size, align, rbold, runder, rsize, font, justify, dither)
+    }
 
     private class Tpl(var name: String, val items: MutableList<Line>)
+    private class Sheet(val dlg: Dialog, val body: LinearLayout)
+
+    private val sizes = listOf(
+        Sz("S", 1, 1, true), Sz("N", 1, 1, false), Sz("DW", 2, 1, false), Sz("DH", 1, 2, false),
+        Sz("M", 2, 2, false), Sz("L", 3, 3, false), Sz("XL", 4, 4, false)
+    )
+
+    private val sysFonts = listOf(
+        "Sans" to "sans-serif", "Sans medium" to "sans-serif-medium", "Sans ringan" to "sans-serif-light",
+        "Sans tipis" to "sans-serif-thin", "Sans tebal" to "sans-serif-black", "Condensed" to "sans-serif-condensed",
+        "Serif" to "serif", "Mesin tik" to "serif-monospace", "Monospace" to "monospace",
+        "Casual" to "casual", "Cursive" to "cursive", "Small caps" to "sans-serif-smallcaps"
+    )
 
     private val blue = 0xFF0B73FF.toInt()
+    private var dark = false
+    private var themeMode = 0
+    private var uiFontKey = "sys:sans-serif"
+    private var autoConnect = true
+
+    private val barColor get() = if (dark) 0xFF0D3B8A.toInt() else blue
+    private val bg get() = if (dark) 0xFF121212.toInt() else 0xFFF2F2F2.toInt()
+    private val surf get() = if (dark) 0xFF1E1E1E.toInt() else Color.WHITE
+    private val txt get() = if (dark) 0xFFEEEEEE.toInt() else Color.BLACK
+    private val sub get() = if (dark) 0xFFA0A0A0.toInt() else 0xFF777777.toInt()
+    private val divider get() = if (dark) 0xFF333333.toInt() else 0xFFDDDDDD.toInt()
+    private val soft get() = if (dark) 0xFF2C2C32.toInt() else 0xFFF0F0F3.toInt()
+    private val softOn get() = if (dark) 0xFF1F3A66.toInt() else 0xFFD6E6FF.toInt()
+    private val segSel get() = if (dark) 0xFF44444C.toInt() else Color.WHITE
+    private val accent get() = if (dark) 0xFF6AA8FF.toInt() else blue
+    private val boxStroke get() = if (dark) 0xFF555555.toInt() else 0xFFBBBBBB.toInt()
+    private val infoBg get() = if (dark) 0xFF1B2A44.toInt() else 0xFFE8F0FE.toInt()
+
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
     private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
@@ -79,11 +140,20 @@ class StrukActivity : AppCompatActivity() {
     private var widthIdx = 0
     private var cutPaper = false
 
+    private var sock: BluetoothSocket? = null
+    private val sockLock = Any()
+
+    private var onFontAdded: (() -> Unit)? = null
+    private var onImagePicked: ((String) -> Unit)? = null
+    private val tfCache = HashMap<String, Typeface>()
+
     private lateinit var root: LinearLayout
     private lateinit var container: LinearLayout
     private lateinit var listBox: LinearLayout
 
     private val dbFile get() = File(cacheDir, "struk.db")
+    private val fontsDir get() = File(filesDir, "fonts")
+    private val imagesDir get() = File(filesDir, "images")
 
     private val pickDb = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importDb(uri)
@@ -93,21 +163,39 @@ class StrukActivity : AppCompatActivity() {
     ) { uri ->
         if (uri != null) exportDb(uri)
     }
+    private val pickFont = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) addFont(uri)
+    }
+    private val pickImage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) saveImage(uri)
+    }
     private val askPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) loadPrinters() else toast("Izin Bluetooth diperlukan")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        themeMode = prefs.getInt("theme", 0)
+        dark = when (themeMode) {
+            1 -> true
+            2 -> (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            else -> false
+        }
+        setTheme(
+            if (dark) androidx.appcompat.R.style.Theme_AppCompat_NoActionBar
+            else androidx.appcompat.R.style.Theme_AppCompat_Light_NoActionBar
+        )
         super.onCreate(savedInstanceState)
         title = "Thermal Print"
-        window.statusBarColor = blue
-        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        window.statusBarColor = barColor
         widthIdx = prefs.getInt("width", 0)
         cutPaper = prefs.getBoolean("cut", false)
+        autoConnect = prefs.getBoolean("auto", true)
+        uiFontKey = prefs.getString("uifont", "sys:sans-serif") ?: "sys:sans-serif"
 
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFF2F2F2.toInt())
+            setBackgroundColor(bg)
         }
         setContentView(root)
         loadLibrary()
@@ -128,6 +216,16 @@ class StrukActivity : AppCompatActivity() {
         if (hasBtPermission()) loadPrinters() else askPerm.launch(Manifest.permission.BLUETOOTH_CONNECT)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (devices.isNotEmpty()) connectAuto()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        closeSock()
+    }
+
     override fun onPause() {
         super.onPause()
         saveLibrary()
@@ -136,6 +234,82 @@ class StrukActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (cur < 0 && ::root.isInitialized && ::listBox.isInitialized) showHome()
+    }
+
+    // ---------- Font ----------
+
+    private fun customFonts(): List<String> = (fontsDir.listFiles()?.map { it.name } ?: emptyList()).sorted()
+
+    private fun fontKeys(): List<String> = sysFonts.map { "sys:" + it.second } + customFonts().map { "ttf:$it" }
+
+    private fun fontLabel(key: String): String =
+        if (key.startsWith("sys:")) sysFonts.firstOrNull { "sys:" + it.second == key }?.first ?: "Sans"
+        else key.removePrefix("ttf:").substringBeforeLast('.')
+
+    private fun typefaceFor(key: String, bold: Boolean = false, ital: Boolean = false): Typeface {
+        val ck = "$key|$bold|$ital"
+        tfCache[ck]?.let { return it }
+        val style = when {
+            bold && ital -> Typeface.BOLD_ITALIC
+            bold -> Typeface.BOLD
+            ital -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        val base: Typeface = try {
+            if (key.startsWith("ttf:")) Typeface.createFromFile(File(fontsDir, key.removePrefix("ttf:")))
+            else Typeface.create(key.removePrefix("sys:").ifEmpty { "sans-serif" }, Typeface.NORMAL)
+        } catch (e: Exception) {
+            Typeface.SANS_SERIF
+        }
+        val tf = Typeface.create(base, style)
+        tfCache[ck] = tf
+        return tf
+    }
+
+    private fun addFont(uri: Uri) {
+        try {
+            var name: String? = null
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) name = c.getString(0)
+            }
+            val n = (name ?: "font-${System.currentTimeMillis()}.ttf").replace(Regex("[^A-Za-z0-9._-]"), "_")
+            if (!n.lowercase().endsWith(".ttf") && !n.lowercase().endsWith(".otf")) {
+                toast("Pilih file font .ttf atau .otf")
+                return
+            }
+            fontsDir.mkdirs()
+            contentResolver.openInputStream(uri)!!.use { input ->
+                File(fontsDir, n).outputStream().use { input.copyTo(it) }
+            }
+            tfCache.clear()
+            toast("Font ditambahkan: $n")
+            onFontAdded?.invoke()
+        } catch (e: Exception) {
+            toast("Gagal menambah font: ${e.message}")
+        }
+    }
+
+    // ---------- Gambar ----------
+
+    private fun saveImage(uri: Uri) {
+        try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, opts) }
+            var sample = 1
+            while (opts.outWidth / sample > 1200) sample *= 2
+            val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+            var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, o2) }
+                ?: throw Exception("Gambar tidak terbaca")
+            if (bmp.width > 576) {
+                bmp = Bitmap.createScaledBitmap(bmp, 576, (bmp.height * 576f / bmp.width).toInt().coerceAtLeast(1), true)
+            }
+            imagesDir.mkdirs()
+            val name = "img-" + System.currentTimeMillis() + ".png"
+            File(imagesDir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            onImagePicked?.invoke(name)
+        } catch (e: Exception) {
+            toast("Gagal memuat gambar: ${e.message}")
+        }
     }
 
     // ---------- Util tampilan ----------
@@ -152,17 +326,19 @@ class StrukActivity : AppCompatActivity() {
         if (stroke != 0) setStroke(dp(1), stroke)
     }
 
-    private fun tv(text: String, size: Float = 14f, color: Int = Color.BLACK, bold: Boolean = false): TextView =
+    private fun alert() = AlertDialog.Builder(this)
+
+    private fun tv(text: String, size: Float = 14f, color: Int? = null, bold: Boolean = false): TextView =
         TextView(this).apply {
             this.text = text
             textSize = size
-            setTextColor(color)
-            if (bold) setTypeface(null, Typeface.BOLD)
+            setTextColor(color ?: txt)
+            typeface = typefaceFor(uiFontKey, bold, false)
         }
 
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(Color.WHITE, 16)
+        background = rounded(surf, 16)
         elevation = dp(2).toFloat()
         setPadding(dp(16), dp(12), dp(16), dp(12))
     }
@@ -172,11 +348,14 @@ class StrukActivity : AppCompatActivity() {
         inputType = if (multi) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         else InputType.TYPE_CLASS_TEXT
         setText(text)
+        setTextColor(txt)
+        setHintTextColor(sub)
+        typeface = typefaceFor(uiFontKey)
     }
 
     private fun boxField(hint: String, text: String, multi: Boolean = false): EditText =
         field(hint, text, multi).apply {
-            background = rounded(Color.WHITE, 16, 0xFFBBBBBB.toInt())
+            background = rounded(surf, 16, boxStroke)
             setPadding(dp(16), dp(14), dp(16), dp(14))
         }
 
@@ -192,70 +371,112 @@ class StrukActivity : AppCompatActivity() {
         })
     }
 
-    private fun topBar(left: String, onLeft: () -> Unit, title: String, right: String, onRight: () -> Unit): LinearLayout {
-        val bar = LinearLayout(this).apply {
+    private fun topBar(
+        left: String, onLeft: () -> Unit, title: String, suffix: String, right: String, onRight: () -> Unit
+    ): LinearLayout {
+        val b = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(blue)
+            setBackgroundColor(barColor)
             setPadding(dp(4), dp(8), dp(4), dp(8))
         }
-        bar.addView(tv(left, 24f, Color.WHITE).apply {
+        b.addView(tv(left, 24f, Color.WHITE).apply {
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { onLeft() }
         })
-        bar.addView(tv(title, 20f, Color.WHITE, true).apply { maxLines = 1 }, lp(0, WRAP, 1f))
-        bar.addView(tv(right, 24f, Color.WHITE).apply {
+        val sb = SpannableStringBuilder(title)
+        if (suffix.isNotEmpty()) {
+            val st = sb.length
+            sb.append("  ").append(suffix)
+            sb.setSpan(RelativeSizeSpan(0.55f), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(StyleSpan(Typeface.NORMAL), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            sb.setSpan(ForegroundColorSpan(0xCCFFFFFF.toInt()), st, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        b.addView(tv("", 20f, Color.WHITE, true).apply {
+            maxLines = 1
+            text = sb
+        }, lp(0, WRAP, 1f))
+        b.addView(tv(right, 24f, Color.WHITE).apply {
             setPadding(dp(14), dp(8), dp(14), dp(8))
             setOnClickListener { onRight() }
         })
-        return bar
+        return b
     }
 
     private fun chip(text: String, onClick: () -> Unit): TextView =
-        tv(text, 15f, 0xFF555555.toInt()).apply {
-            background = rounded(Color.TRANSPARENT, 20, 0xFF888888.toInt())
+        tv(text, 15f, sub).apply {
+            background = rounded(Color.TRANSPARENT, 20, boxStroke)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             setOnClickListener { onClick() }
         }
 
-    private fun toggle(label: String, init: Boolean, onChange: (Boolean) -> Unit): TextView {
+    private fun toggle(label: String, init: Boolean, padH: Int = 22, onChange: (Boolean) -> Unit): TextView {
         var on = init
-        val t = tv(label, 16f, blue, true)
+        val t = tv(label, 16f, accent, true)
         fun paint() {
-            t.background = rounded(if (on) 0xFFD6E6FF.toInt() else 0xFFF0F0F3.toInt(), 14)
-            t.setTextColor(if (on) blue else 0xFF666666.toInt())
+            t.background = rounded(if (on) softOn else soft, 14)
+            t.setTextColor(if (on) accent else sub)
         }
         t.gravity = Gravity.CENTER
-        t.setPadding(dp(22), dp(12), dp(22), dp(12))
+        t.setPadding(dp(padH), dp(12), dp(padH), dp(12))
         paint()
         t.setOnClickListener { on = !on; paint(); onChange(on) }
         return t
     }
 
-    private fun segmented(opts: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
+    private fun segmented(
+        opts: List<String>, selected: Int, textSize: Float = 15f, scroll: Boolean = false, onSelect: (Int) -> Unit
+    ): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = rounded(0xFFF0F0F3.toInt(), 16)
+            background = rounded(soft, 16)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         val views = mutableListOf<TextView>()
         var sel = selected
         fun paint() {
             views.forEachIndexed { k, t ->
-                t.background = if (k == sel) rounded(Color.WHITE, 12) else null
-                t.setTextColor(if (k == sel) blue else 0xFF666666.toInt())
+                t.background = if (k == sel) rounded(segSel, 12) else null
+                t.setTextColor(if (k == sel) accent else sub)
             }
         }
         opts.forEachIndexed { k, name ->
-            val t = tv(name, 15f, blue, true).apply {
+            val t = tv(name, textSize, accent, true).apply {
                 gravity = Gravity.CENTER
-                setPadding(dp(8), dp(10), dp(8), dp(10))
+                setPadding(dp(if (scroll) 14 else 6), dp(10), dp(if (scroll) 14 else 6), dp(10))
                 setOnClickListener { sel = k; paint(); onSelect(k) }
             }
             views.add(t)
-            box.addView(t, lp(0, WRAP, 1f))
+            if (scroll) box.addView(t, lp(WRAP, WRAP)) else box.addView(t, lp(0, WRAP, 1f))
         }
         paint()
+        if (!scroll) return box
+        return HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(box)
+        }
+    }
+
+    private fun seek(min: Int, max: Int, value: Int, label: String, suffix: String, onChange: (Int) -> Unit): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val vt = tv("$value$suffix", 16f, accent, true)
+        head.addView(tv(label, 14f, sub, true), lp(0, WRAP, 1f))
+        head.addView(vt)
+        val bar = SeekBar(this)
+        bar.max = max - min
+        bar.progress = (value - min).coerceIn(0, max - min)
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                val v = p + min
+                vt.text = "$v$suffix"
+                onChange(v)
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        box.addView(head)
+        box.addView(bar)
         return box
     }
 
@@ -264,7 +485,10 @@ class StrukActivity : AppCompatActivity() {
     private fun showHome() {
         cur = -1
         root.removeAllViews()
-        root.addView(topBar("☰", { menuDialog() }, "Thermal Print", "?", { helpDialog() }), lp(MATCH, WRAP))
+        root.addView(
+            topBar("☰", { menuDialog() }, "Thermal Print", "by andrian", "?", { helpDialog() }),
+            lp(MATCH, WRAP)
+        )
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -272,7 +496,7 @@ class StrukActivity : AppCompatActivity() {
         }
 
         val stats = card()
-        stats.addView(tv("Statistik Pencetakan", 20f, blue))
+        stats.addView(tv("Statistik Pencetakan", 20f, accent))
         stats.addView(statRow("7 Hari Terakhir", printedSince(7)))
         stats.addView(statRow("30 Hari Terakhir", printedSince(30)))
         body.addView(stats, lp(MATCH, WRAP))
@@ -293,7 +517,7 @@ class StrukActivity : AppCompatActivity() {
         body.addView(cards, lpTop(12))
 
         val search = boxField("Pencarian", "").apply {
-            background = rounded(Color.WHITE, 28, 0xFFBBBBBB.toInt())
+            background = rounded(surf, 28, boxStroke)
             setPadding(dp(20), dp(12), dp(20), dp(12))
         }
         body.addView(search, lpTop(14))
@@ -306,7 +530,7 @@ class StrukActivity : AppCompatActivity() {
         chips.addView(chip("+ Baru") { newTemplate() })
         body.addView(chips, lpTop(12))
 
-        body.addView(tv("Struk tersimpan: ${library.size}/$MAX", 13f, 0xFF777777.toInt()), lpTop(12))
+        body.addView(tv("Struk tersimpan: ${library.size}/$MAX", 13f, sub), lpTop(12))
 
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(listBox, lp(MATCH, WRAP))
@@ -322,7 +546,7 @@ class StrukActivity : AppCompatActivity() {
         orientation = LinearLayout.HORIZONTAL
         setPadding(0, dp(6), 0, dp(6))
         addView(tv(label, 16f), lp(0, WRAP, 1f))
-        addView(tv(n.toString(), 16f, Color.BLACK, true))
+        addView(tv(n.toString(), 16f, null, true))
     }
 
     private fun menuCard(icon: String, label: String, onClick: () -> Unit): LinearLayout = card().apply {
@@ -346,10 +570,12 @@ class StrukActivity : AppCompatActivity() {
             }
         }
         if (shown == 0) {
-            listBox.addView(tv(
-                if (library.isEmpty()) "Belum ada struk.\nTekan Impor .db atau + Baru." else "Tidak ditemukan",
-                15f, 0xFF777777.toInt()
-            ).apply { setPadding(dp(8), dp(24), dp(8), dp(24)) })
+            listBox.addView(
+                tv(
+                    if (library.isEmpty()) "Belum ada struk.\nTekan Impor .db atau + Baru." else "Tidak ditemukan",
+                    15f, sub
+                ).apply { setPadding(dp(8), dp(24), dp(8), dp(24)) }
+            )
         }
     }
 
@@ -364,28 +590,28 @@ class StrukActivity : AppCompatActivity() {
         row.addView(tv("🧾", 34f).apply { setPadding(dp(8), 0, dp(20), 0) })
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         info.addView(tv(t.name, 18f))
-        info.addView(tv(t.items.size.toString(), 15f, 0xFF888888.toInt()))
+        info.addView(tv(t.items.size.toString(), 15f, sub))
         row.addView(info, lp(0, WRAP, 1f))
         row.addView(tv("🖨", 26f).apply {
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener { printTemplate(t) }
         })
-        row.addView(tv("⋮", 26f, 0xFF555555.toInt(), true).apply {
+        row.addView(tv("⋮", 26f, sub, true).apply {
             setPadding(dp(12), dp(8), dp(8), dp(8))
             setOnClickListener { templateMenu(i) }
         })
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         wrap.addView(row, lp(MATCH, WRAP))
-        wrap.addView(View(this).apply { setBackgroundColor(0xFFDDDDDD.toInt()) }, lp(MATCH, dp(1)))
+        wrap.addView(View(this).apply { setBackgroundColor(divider) }, lp(MATCH, dp(1)))
         return LinearLayout(this).apply { addView(wrap, lp(MATCH, WRAP)) }
     }
 
     private fun menuDialog() {
         val items = arrayOf(
             "+ Struk baru", "Impor .db", "Ekspor .db",
-            "Cetak dokumen Word / database", "Nota Penjualan", "Pengaturan printer"
+            "Cetak dokumen Word / database", "Nota Penjualan", "Pengaturan"
         )
-        AlertDialog.Builder(this).setItems(items) { _, w ->
+        alert().setItems(items) { _, w ->
             when (w) {
                 0 -> newTemplate()
                 1 -> pickDb.launch(arrayOf("*/*"))
@@ -398,11 +624,12 @@ class StrukActivity : AppCompatActivity() {
     }
 
     private fun helpDialog() {
-        AlertDialog.Builder(this)
+        alert()
             .setTitle("Bantuan")
             .setMessage(
                 "• Impor .db: ambil struk dari file template (maks. $MAX struk).\n" +
                     "• Ketuk struk untuk membuka, ketuk baris untuk mengubah isinya.\n" +
+                    "• + Entri: Teks, Gambar, Teks Khusus (font bebas), Garis, Kiri-Kanan.\n" +
                     "• Ikon 🖨 mencetak struk, ⋮ untuk Edit Judul, Clone, Hapus.\n" +
                     "• Ekspor .db: simpan semua struk ke satu file .db.\n" +
                     "• Kode otomatis: #date2# tanggal, #time12# / #time24# jam, #myno# nomor urut."
@@ -420,7 +647,7 @@ class StrukActivity : AppCompatActivity() {
 
     private fun templateMenu(i: Int) {
         val t = library[i]
-        AlertDialog.Builder(this)
+        alert()
             .setTitle(t.name)
             .setItems(arrayOf("Edit Judul", "Clone Struk", "Hapus Struk")) { _, which ->
                 when (which) {
@@ -433,7 +660,7 @@ class StrukActivity : AppCompatActivity() {
     }
 
     private fun deleteTemplate(i: Int) {
-        AlertDialog.Builder(this)
+        alert()
             .setMessage("Hapus struk \"${library[i].name}\"?")
             .setPositiveButton("Ya") { _, _ ->
                 library.removeAt(i)
@@ -448,7 +675,7 @@ class StrukActivity : AppCompatActivity() {
         val e = field("Judul struk", library[i].name)
         val body = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0) }
         body.addView(e, lp(MATCH, WRAP))
-        AlertDialog.Builder(this)
+        alert()
             .setTitle("Edit Judul")
             .setView(body)
             .setPositiveButton("Simpan") { _, _ ->
@@ -464,11 +691,7 @@ class StrukActivity : AppCompatActivity() {
     private fun cloneTemplate(i: Int) {
         if (library.size >= MAX) { toast("Maksimal $MAX struk. Hapus dulu salah satu."); return }
         val t = library[i]
-        val copy = Tpl(
-            t.name + " (salinan)",
-            t.items.map { Line(it.kind, it.text, it.right, it.bold, it.big, it.align) }.toMutableList()
-        )
-        library.add(i + 1, copy)
+        library.add(i + 1, Tpl(t.name + " (salinan)", t.items.map { it.dup() }.toMutableList()))
         saveLibrary()
         showHome()
         toast("Struk disalin")
@@ -489,7 +712,7 @@ class StrukActivity : AppCompatActivity() {
         root.removeAllViews()
 
         root.addView(
-            topBar("←", { saveLibrary(); showHome() }, library[i].name, "⋮", { editorMenu(i) }),
+            topBar("←", { saveLibrary(); showHome() }, library[i].name, "", "⋮", { editorMenu(i) }),
             lp(MATCH, WRAP)
         )
 
@@ -522,14 +745,14 @@ class StrukActivity : AppCompatActivity() {
             setPadding(dp(16), dp(8), dp(16), dp(12))
         }
         bar.addView(tv("＋  Entri", 16f, Color.WHITE, true).apply {
-            background = rounded(blue, 28)
+            background = rounded(barColor, 28)
             setPadding(dp(24), dp(14), dp(24), dp(14))
             elevation = dp(4).toFloat()
             setOnClickListener { entriDialog() }
         })
         bar.addView(View(this), lp(0, 1, 1f))
         bar.addView(tv("🖨", 24f, Color.WHITE).apply {
-            background = rounded(blue, 24)
+            background = rounded(barColor, 24)
             setPadding(dp(22), dp(14), dp(22), dp(14))
             elevation = dp(4).toFloat()
             setOnClickListener { printTemplate(library[i]) }
@@ -540,7 +763,7 @@ class StrukActivity : AppCompatActivity() {
     }
 
     private fun editorMenu(i: Int) {
-        AlertDialog.Builder(this)
+        alert()
             .setTitle("Pilih Aksi")
             .setItems(arrayOf("Edit Judul", "Clone Struk", "Hapus Struk", "Pengaturan")) { _, w ->
                 when (w) {
@@ -556,8 +779,13 @@ class StrukActivity : AppCompatActivity() {
     private fun rebuild() {
         container.removeAllViews()
         if (lines.isEmpty()) {
-            container.addView(tv("Belum ada baris.\nTekan + Entri untuk menambah.", 15f, 0xFF777777.toInt())
-                .apply { setPadding(dp(12), dp(16), dp(12), dp(16)) })
+            container.addView(
+                TextView(this).apply {
+                    text = "Belum ada baris.\nTekan + Entri untuk menambah."
+                    setTextColor(0xFF777777.toInt())
+                    setPadding(dp(12), dp(16), dp(12), dp(16))
+                }
+            )
         } else {
             lines.forEachIndexed { i, ln ->
                 container.addView(rowView(i, ln))
@@ -570,13 +798,25 @@ class StrukActivity : AppCompatActivity() {
         saveLibrary()
     }
 
-    private fun preview(text: String, ln: Line, g: Int): TextView = TextView(this).apply {
-        this.text = if (text.isEmpty()) " " else text
-        setTypeface(Typeface.MONOSPACE, if (ln.bold) Typeface.BOLD else Typeface.NORMAL)
-        textSize = if (ln.big) 22f else 14f
-        setTextColor(Color.BLACK)
-        gravity = g
+    private fun gravOf(align: Int) = when (align) {
+        1 -> Gravity.CENTER_HORIZONTAL
+        2 -> Gravity.END
+        else -> Gravity.START
     }
+
+    private fun pv(text: String, bold: Boolean, under: Boolean, sizeIdx: Int, g: Int): TextView =
+        TextView(this).apply {
+            this.text = if (text.isEmpty()) " " else text
+            setTypeface(Typeface.MONOSPACE, if (bold) Typeface.BOLD else Typeface.NORMAL)
+            val sz = sizes[sizeIdx.coerceIn(0, sizes.size - 1)]
+            textSize = when (sz.name) {
+                "S" -> 11f; "N" -> 14f; "DW" -> 14f; "DH" -> 20f; "M" -> 22f; "L" -> 30f; else -> 38f
+            }
+            if (sz.name == "DW") textScaleX = 1.6f
+            if (under) paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            setTextColor(Color.BLACK)
+            gravity = g
+        }
 
     private fun rowView(i: Int, ln: Line): LinearLayout {
         val row = LinearLayout(this).apply {
@@ -586,20 +826,37 @@ class StrukActivity : AppCompatActivity() {
             isClickable = true
             setOnClickListener { editSheet(i) }
         }
-        row.addView(tv((i + 1).toString().padStart(2, '0'), 11f, 0xFF888888.toInt()).apply {
+        row.addView(TextView(this).apply {
+            text = (i + 1).toString().padStart(2, '0')
+            textSize = 11f
+            setTextColor(0xFF888888.toInt())
             minWidth = dp(30)
         })
         val content: View = when (ln.kind) {
-            LINE -> preview(repeatTo(ln.text, 32), ln, Gravity.START).apply { maxLines = 1 }
+            LINE -> pv(repeatTo(ln.text, 32), false, false, 1, Gravity.START).apply { maxLines = 1 }
             TWO -> LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(preview(ln.text, ln, Gravity.START), lp(0, WRAP, 1f))
-                addView(preview(ln.right, ln, Gravity.END), lp(WRAP, WRAP))
+                addView(pv(ln.text, ln.bold, ln.under, ln.size, Gravity.START), lp(0, WRAP, 1f))
+                addView(pv(ln.right, ln.rbold, ln.runder, ln.rsize, Gravity.END), lp(WRAP, WRAP))
             }
-            else -> preview(
-                ln.text, ln,
-                when (ln.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
-            )
+            SPECIAL -> TextView(this).apply {
+                text = if (ln.text.isEmpty()) " " else ln.text
+                typeface = typefaceFor(ln.font, ln.bold, ln.ital)
+                textSize = ln.size.coerceIn(6, 60) * 1.8f
+                if (ln.under) paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+                setTextColor(Color.BLACK)
+                gravity = gravOf(ln.align)
+            }
+            IMAGE -> LinearLayout(this).apply {
+                gravity = gravOf(ln.align)
+                addView(ImageView(this@StrukActivity).apply {
+                    val bmp = BitmapFactory.decodeFile(File(imagesDir, ln.text).path)
+                    if (bmp != null) setImageBitmap(bmp) else setImageResource(android.R.drawable.ic_menu_gallery)
+                    adjustViewBounds = true
+                    maxWidth = (resources.displayMetrics.widthPixels * 0.8 * ln.size.coerceIn(10, 100) / 100).toInt()
+                }, lp(WRAP, WRAP))
+            }
+            else -> pv(ln.text, ln.bold, ln.under, ln.size, gravOf(ln.align))
         }
         row.addView(content, lp(0, WRAP, 1f))
         row.addView(tv("☰", 22f, 0xFF999999.toInt()).apply {
@@ -610,11 +867,12 @@ class StrukActivity : AppCompatActivity() {
     }
 
     private fun rowMenu(i: Int) {
-        AlertDialog.Builder(this)
-            .setItems(arrayOf("Pindah ke atas", "Pindah ke bawah", "Hapus baris")) { _, w ->
+        alert()
+            .setItems(arrayOf("Pindah ke atas", "Pindah ke bawah", "Duplikat baris", "Hapus baris")) { _, w ->
                 when (w) {
                     0 -> if (i > 0) lines.add(i - 1, lines.removeAt(i))
                     1 -> if (i < lines.size - 1) lines.add(i + 1, lines.removeAt(i))
+                    2 -> lines.add(i + 1, lines[i].dup())
                     else -> lines.removeAt(i)
                 }
                 rebuild()
@@ -622,16 +880,30 @@ class StrukActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun addLine(l: Line) {
+        lines.add(l)
+        rebuild()
+        editSheet(lines.size - 1)
+    }
+
     private fun entriDialog() {
-        val items = arrayOf("Teks", "Teks Kiri Kanan", "Garis", "Hapus semua baris")
-        AlertDialog.Builder(this)
+        val items = arrayOf(
+            "Teks", "Gambar (galeri)", "Teks Khusus (font bebas)", "Garis Horizontal",
+            "Teks Kiri Kanan", "Hapus semua baris"
+        )
+        alert()
             .setTitle("Tambah Entri")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> { lines.add(Line(TEXT, "", "", false, false, 0)); rebuild(); editSheet(lines.size - 1) }
-                    1 -> { lines.add(Line(TWO, "", "", false, false, 0)); rebuild(); editSheet(lines.size - 1) }
-                    2 -> { lines.add(Line(LINE, "-", "", false, false, 0)); rebuild(); editSheet(lines.size - 1) }
-                    else -> AlertDialog.Builder(this)
+                    0 -> addLine(Line(TEXT))
+                    1 -> {
+                        onImagePicked = { n -> addLine(Line(IMAGE, text = n, size = 60, align = 1)) }
+                        pickImage.launch(arrayOf("image/*"))
+                    }
+                    2 -> addLine(Line(SPECIAL, size = 12, align = 1, bold = true, font = "sys:sans-serif-black"))
+                    3 -> addLine(Line(LINE, text = "-"))
+                    4 -> addLine(Line(TWO))
+                    else -> alert()
                         .setMessage("Hapus semua baris?")
                         .setPositiveButton("Ya") { _, _ -> lines.clear(); rebuild() }
                         .setNegativeButton("Batal", null)
@@ -644,27 +916,72 @@ class StrukActivity : AppCompatActivity() {
     private fun dynamicDialog(onPick: (String) -> Unit) {
         val names = arrayOf("Tanggal (#date2#)", "Jam 12 (#time12#)", "Jam 24 (#time24#)", "Nomor urut (#myno#)")
         val codes = arrayOf("#date2#", "#time12#", "#time24#", "#myno#")
-        AlertDialog.Builder(this)
+        alert()
             .setTitle("Dynamic Fields")
             .setItems(names) { _, w -> onPick(codes[w]) }
             .show()
     }
 
-    private fun insertCode(e: EditText, code: String) {
-        val pos = e.selectionStart.coerceAtLeast(0)
-        e.text.insert(pos, code)
+    private fun fontGrid(current: () -> String, onSelect: (String) -> Unit): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun refill() {
+            box.removeAllViews()
+            val keys = fontKeys() + "+"
+            var row: LinearLayout? = null
+            keys.forEachIndexed { k, key ->
+                if (k % 4 == 0) {
+                    row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    box.addView(row, lpTop(8))
+                }
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4), dp(10), dp(4), dp(6))
+                    background = if (key == current()) rounded(softOn, 14, accent) else rounded(soft, 14)
+                }
+                if (key == "+") {
+                    cell.addView(tv("+", 22f, accent, true).apply { gravity = Gravity.CENTER })
+                    cell.addView(tv(".ttf", 10f, sub).apply { gravity = Gravity.CENTER })
+                    cell.setOnClickListener { pickFont.launch(arrayOf("*/*")) }
+                } else {
+                    cell.addView(TextView(this).apply {
+                        text = "Abc"
+                        textSize = 22f
+                        setTextColor(txt)
+                        gravity = Gravity.CENTER
+                        typeface = typefaceFor(key)
+                    })
+                    cell.addView(tv(fontLabel(key), 10f, sub).apply {
+                        gravity = Gravity.CENTER
+                        maxLines = 1
+                    })
+                    cell.setOnClickListener { onSelect(key); refill() }
+                }
+                row!!.addView(cell, LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+                    marginStart = dp(4); marginEnd = dp(4)
+                })
+            }
+            val rem = keys.size % 4
+            if (rem != 0) {
+                repeat(4 - rem) {
+                    row!!.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply {
+                        marginStart = dp(4); marginEnd = dp(4)
+                    })
+                }
+            }
+        }
+        refill()
+        onFontAdded = { refill() }
+        return box
     }
 
-    // Panel edit yang muncul dari bawah
-    private fun editSheet(i: Int) {
-        val ln = lines[i]
+    private fun makeSheet(title: String, icon: String, onDismiss: () -> Unit): Sheet {
         val dlg = Dialog(this)
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
-
         val sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.WHITE)
+                setColor(surf)
                 val r = dp(24).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
@@ -674,126 +991,18 @@ class StrukActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(16), dp(20), dp(12))
         }
-        head.addView(
-            tv(when (ln.kind) { TWO -> "Teks Kiri Kanan"; LINE -> "Garis"; else -> "Teks" }, 20f, Color.BLACK, true),
-            lp(0, WRAP, 1f)
-        )
+        head.addView(tv(icon, 22f, sub, true).apply { setPadding(0, 0, dp(12), 0) })
+        head.addView(tv(title, 20f, null, true), lp(0, WRAP, 1f))
         head.addView(tv("Selesai", 16f, Color.WHITE, true).apply {
-            background = rounded(blue, 20)
+            background = rounded(barColor, 20)
             setPadding(dp(22), dp(10), dp(22), dp(10))
             setOnClickListener { dlg.dismiss() }
         })
         sheet.addView(head)
-
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), dp(16))
         }
-
-        var focused: EditText? = null
-        val e1 = boxField(
-            when (ln.kind) { LINE -> "Karakter garis, mis. -"; TWO -> "Kiri"; else -> "Teks" },
-            ln.text, ln.kind == TEXT
-        )
-        e1.onFocusChangeListener = View.OnFocusChangeListener { v, has -> if (has) focused = v as EditText }
-        var e2: EditText? = null
-
-        if (ln.kind == TWO) {
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val colL = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            colL.addView(tv("Kiri", 14f, 0xFF666666.toInt()))
-            colL.addView(e1, lpTop(6))
-            val r2 = boxField("Kanan", ln.right)
-            r2.onFocusChangeListener = View.OnFocusChangeListener { v, has -> if (has) focused = v as EditText }
-            e2 = r2
-            val colR = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            colR.addView(tv("Kanan", 14f, 0xFF666666.toInt()))
-            colR.addView(r2, lpTop(6))
-            row.addView(colL, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(6) })
-            row.addView(colR, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(6) })
-            body.addView(row)
-        } else {
-            body.addView(e1)
-        }
-
-        var bold = ln.bold
-        var big = ln.big
-        var align = ln.align.coerceIn(0, 2)
-
-        if (ln.kind != LINE) {
-            val tg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            tg.addView(toggle("B", bold) { bold = it },
-                LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(10) })
-            tg.addView(toggle("DH", big) { big = it })
-            body.addView(tg, lpTop(12))
-        }
-        if (ln.kind == TEXT) {
-            body.addView(segmented(listOf("Kiri", "Tengah", "Kanan"), align) { align = it }, lpTop(12))
-        }
-
-        fun commit() {
-            ln.text = e1.text.toString()
-            e2?.let { ln.right = it.text.toString() }
-            ln.bold = bold
-            ln.big = big
-            ln.align = align
-        }
-        var structural = false
-
-        body.addView(
-            tv("Sisipkan tanggal, waktu & nomor urut dengan kolom dinamis", 15f, 0xFF333333.toInt()).apply {
-                background = rounded(0xFFE8F0FE.toInt(), 16)
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-            },
-            lpTop(16)
-        )
-
-        val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tools.addView(tv("⚡  Dynamic Fields", 16f, 0xFF333333.toInt(), true).apply {
-            background = rounded(0xFFF0F0F3.toInt(), 16)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            setOnClickListener {
-                dynamicDialog { code -> insertCode(focused ?: e1, code) }
-            }
-        }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(10) })
-        tools.addView(tv("⋮", 22f, 0xFF333333.toInt(), true).apply {
-            background = rounded(0xFFF0F0F3.toInt(), 16)
-            gravity = Gravity.CENTER
-            setPadding(dp(22), dp(12), dp(22), dp(12))
-            setOnClickListener {
-                AlertDialog.Builder(this@StrukActivity)
-                    .setItems(arrayOf("Pindah ke atas", "Pindah ke bawah", "Hapus baris")) { _, w ->
-                        when (w) {
-                            0 -> {
-                                commit()
-                                if (i > 0) lines.add(i - 1, lines.removeAt(i))
-                                structural = true
-                                dlg.dismiss()
-                            }
-                            1 -> {
-                                commit()
-                                if (i < lines.size - 1) lines.add(i + 1, lines.removeAt(i))
-                                structural = true
-                                dlg.dismiss()
-                            }
-                            else -> {
-                                lines.removeAt(i)
-                                structural = true
-                                dlg.dismiss()
-                            }
-                        }
-                    }
-                    .show()
-            }
-        })
-        body.addView(tools, lpTop(12))
-
-        dlg.setOnDismissListener {
-            if (!structural) commit()
-            rebuild()
-        }
-
         val sc = ScrollView(this)
         sc.addView(body)
         sheet.addView(sc, lp(MATCH, WRAP))
@@ -804,440 +1013,138 @@ class StrukActivity : AppCompatActivity() {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        dlg.show()
+        dlg.setOnDismissListener { onDismiss() }
+        return Sheet(dlg, body)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun settingsDialog() {
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
+    private fun editSheet(i: Int) {
+        val ln = lines[i]
+        var structural = false
+        var commit: () -> Unit = {}
+        var focused: EditText? = null
+        var mainEdit: EditText? = null
+
+        val title = when (ln.kind) {
+            TWO -> "Teks Kiri Kanan"; LINE -> "Garis Horizontal"; SPECIAL -> "Teks Khusus"
+            IMAGE -> "Gambar"; else -> "Teks"
         }
-        val names = if (devices.isEmpty()) listOf("(belum ada printer ter-pair)")
-        else devices.map { it.name ?: it.address }
-        val sp1 = Spinner(this)
-        sp1.items(names)
-        sp1.setSelection(printerIdx.coerceIn(0, maxOf(names.size - 1, 0)))
-        val sp2 = Spinner(this)
-        sp2.items(listOf("58 mm", "80 mm"))
-        sp2.setSelection(widthIdx)
-        val cb = CheckBox(this).apply {
-            text = "Potong kertas setelah cetak"
-            isChecked = cutPaper
+        val icon = when (ln.kind) { TWO -> "↔"; LINE -> "≡"; IMAGE -> "🖼"; else -> "T" }
+        val sh = makeSheet(title, icon) {
+            onFontAdded = null
+            onImagePicked = null
+            if (!structural) commit()
+            rebuild()
         }
-        body.addView(tv("Printer Bluetooth", 14f, 0xFF666666.toInt()))
-        body.addView(sp1)
-        body.addView(tv("Lebar kertas", 14f, 0xFF666666.toInt()).apply { setPadding(0, dp(12), 0, 0) })
-        body.addView(sp2)
-        body.addView(cb, lpTop(12))
-        AlertDialog.Builder(this)
-            .setTitle("Pengaturan")
-            .setView(body)
-            .setPositiveButton("OK") { _, _ ->
-                printerIdx = sp1.selectedItemPosition
-                widthIdx = sp2.selectedItemPosition
-                cutPaper = cb.isChecked
-                saveLibrary()
-            }
-            .setNegativeButton("Batal", null)
-            .show()
-    }
+        val dlg = sh.dlg
+        val body = sh.body
 
-    // ---------- Simpan / muat ----------
+        fun lbl(t: String) = tv(t, 14f, sub, true).apply { setPadding(0, dp(14), 0, dp(4)) }
 
-    private fun parseLines(a: JSONArray): MutableList<Line> {
-        val out = mutableListOf<Line>()
-        for (i in 0 until a.length()) {
-            val o = a.getJSONObject(i)
-            out.add(
-                Line(
-                    o.optInt("k", TEXT), o.optString("x"), o.optString("r"),
-                    o.optBoolean("b"), o.optBoolean("g"), o.optInt("a")
-                )
-            )
+        fun track(e: EditText) {
+            e.setOnFocusChangeListener { v, has -> if (has) focused = v as EditText }
         }
-        return out
-    }
 
-    private fun loadLibrary() {
-        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
-        try {
-            val s = prefs.getString("library", null)
-            if (s != null) {
-                val arr = JSONArray(s)
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    library.add(Tpl(o.optString("n", "Struk"), parseLines(o.getJSONArray("l"))))
-                }
-            } else {
-                val d = prefs.getString("draft", null)
-                if (d != null) library.add(Tpl("Struk 1", parseLines(JSONArray(d))))
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun saveLibrary() {
-        val arr = JSONArray()
-        for (t in library) {
-            val ls = JSONArray()
-            for (ln in t.items) {
-                ls.put(
-                    JSONObject().put("k", ln.kind).put("x", ln.text).put("r", ln.right)
-                        .put("b", ln.bold).put("g", ln.big).put("a", ln.align)
-                )
-            }
-            arr.put(JSONObject().put("n", t.name).put("l", ls))
-        }
-        val ed = getSharedPreferences("struk", MODE_PRIVATE).edit()
-            .putString("library", arr.toString())
-            .putInt("width", widthIdx)
-            .putBoolean("cut", cutPaper)
-        val addr = devices.getOrNull(printerIdx)?.address
-        if (addr != null) ed.putString("btAddr", addr)
-        ed.apply()
-    }
-
-    // ---------- Statistik ----------
-
-    private fun logPrint() {
-        val p = getSharedPreferences("struk", MODE_PRIVATE)
-        val old = p.getString("plog", "") ?: ""
-        val list = old.split(",").filter { it.isNotBlank() }.takeLast(299).toMutableList()
-        list.add(System.currentTimeMillis().toString())
-        p.edit().putString("plog", list.joinToString(",")).apply()
-    }
-
-    private fun printedSince(days: Int): Int {
-        val old = getSharedPreferences("struk", MODE_PRIVATE).getString("plog", "") ?: ""
-        val limit = System.currentTimeMillis() - days * 86400000L
-        return old.split(",").mapNotNull { it.toLongOrNull() }.count { it >= limit }
-    }
-
-    // ---------- Impor / ekspor .db ----------
-
-    private fun importDb(uri: Uri) {
-        val free = MAX - library.size
-        if (free <= 0) { toast("Sudah $MAX struk. Hapus dulu salah satu."); return }
-        try {
-            contentResolver.openInputStream(uri)!!.use { input ->
-                dbFile.outputStream().use { input.copyTo(it) }
-            }
-            val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
-            val ids = mutableListOf<Long>()
-            val names = mutableListOf<String>()
-            db.rawQuery("SELECT _id, name FROM savedlist ORDER BY _id", null).use { c ->
-                while (c.moveToNext()) {
-                    ids.add(c.getLong(0))
-                    names.add(c.getString(1) ?: "(tanpa nama)")
-                }
-            }
-            db.close()
-            if (ids.isEmpty()) { toast("Tidak ada struk di file ini"); return }
-
-            val checked = BooleanArray(names.size) { it < free }
-            AlertDialog.Builder(this)
-                .setTitle("Pilih struk (sisa slot: $free)")
-                .setMultiChoiceItems(names.toTypedArray(), checked) { d, which, isChecked ->
-                    if (isChecked && checked.count { it } > free) {
-                        checked[which] = false
-                        (d as AlertDialog).listView.setItemChecked(which, false)
-                        toast("Sisa slot hanya $free")
-                    }
-                }
-                .setPositiveButton("Impor") { _, _ ->
-                    var n = 0
-                    for (k in ids.indices) {
-                        if (checked[k] && library.size < MAX) {
-                            library.add(Tpl(names[k], readTemplate(ids[k]).toMutableList()))
-                            n++
-                        }
-                    }
-                    saveLibrary()
-                    showHome()
-                    toast("$n struk diimpor")
-                }
-                .setNegativeButton("Batal", null)
-                .show()
-        } catch (e: Exception) {
-            toast("Gagal membuka file: ${e.message}")
-        }
-    }
-
-    private fun readTemplate(listId: Long): List<Line> {
-        val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
-        val out = mutableListOf<Line>()
-        db.rawQuery(
-            "SELECT type, boldstatus, align, content FROM savedentries WHERE savedlistid=? ORDER BY sort, _id",
-            arrayOf(listId.toString())
-        ).use { c ->
-            while (c.moveToNext()) {
-                val type = c.getInt(0)
-                val bold = c.getInt(1) == 1
-                val align = c.getInt(2).coerceIn(0, 2)
-                val content = c.getString(3) ?: ""
-                when (type) {
-                    3 -> {} // gambar dilewati
-                    15 -> out.add(Line(LINE, content.ifEmpty { "-" }, "", false, false, 0))
-                    16 -> {
-                        try {
-                            val j = JSONObject(content)
-                            out.add(
-                                Line(
-                                    TWO, j.optString("ltext"), j.optString("rtext"),
-                                    j.optInt("lbold") == 1 || j.optInt("rbold") == 1,
-                                    j.optInt("ltextsize") == 1 || j.optInt("rtextsize") == 1,
-                                    0
-                                )
-                            )
-                        } catch (e: Exception) {
-                            out.add(Line(TEXT, content, "", bold, false, align))
-                        }
-                    }
-                    else -> out.add(Line(TEXT, content, "", bold, type == 1 || type == 14, align))
-                }
-            }
-        }
-        db.close()
-        return out
-    }
-
-    private fun entryValues(listId: Long, sort: Int, ln: Line): ContentValues {
-        val v = ContentValues()
-        v.put("savedlistid", listId)
-        v.put("sort", sort)
-        v.put("underlinestatus", 0)
-        v.put("subtype", 0)
         when (ln.kind) {
-            LINE -> {
-                v.put("type", 15)
-                v.put("boldstatus", 0)
-                v.put("align", 0)
-                v.put("content", ln.text.ifEmpty { "-" })
-            }
             TWO -> {
-                val b = if (ln.bold) 1 else 0
-                val s = if (ln.big) 1 else 0
-                v.put("type", 16)
-                v.put("boldstatus", 0)
-                v.put("align", 0)
-                v.put(
-                    "content",
-                    JSONObject().put("ltextsize", s).put("rtextsize", s).put("justified", 1)
-                        .put("ltext", ln.text).put("lbold", b).put("lunderline", 0)
-                        .put("rtext", ln.right).put("rbold", b).put("runderline", 0).toString()
+                var lb = ln.bold; var lu = ln.under; var ls = ln.size
+                var rb = ln.rbold; var ru = ln.runder; var rs = ln.rsize
+                var just = ln.justify
+                val e1 = boxField("Kiri", ln.text)
+                val e2 = boxField("Kanan", ln.right)
+                track(e1); track(e2)
+                mainEdit = e1
+                focused = e1
+
+                fun col(
+                    label: String, e: EditText, b: Boolean, u: Boolean, s: Int,
+                    onB: (Boolean) -> Unit, onU: (Boolean) -> Unit, onS: (Int) -> Unit
+                ): LinearLayout {
+                    val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    c.addView(tv(label, 14f, sub, true))
+                    c.addView(e, lpTop(6))
+                    val tg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                    tg.addView(toggle("B", b, 18, onB), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+                    tg.addView(toggle("U", u, 18, onU))
+                    c.addView(tg, lpTop(10))
+                    c.addView(segmented(sizes.map { it.name }, s, 13f, true, onS), lpTop(10))
+                    return c
+                }
+
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                row.addView(
+                    col("Kiri", e1, lb, lu, ls, { lb = it }, { lu = it }, { ls = it }),
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(6) }
                 )
-            }
-            else -> {
-                v.put("type", if (ln.big) 1 else 0)
-                v.put("boldstatus", if (ln.bold) 1 else 0)
-                v.put("align", ln.align.coerceIn(0, 2))
-                v.put("content", ln.text)
-            }
-        }
-        return v
-    }
-
-    private fun exportDb(uri: Uri) {
-        try {
-            val f = File(cacheDir, "export.db")
-            for (s in listOf("", "-journal", "-wal", "-shm")) File(cacheDir, "export.db$s").delete()
-            val db = SQLiteDatabase.openOrCreateDatabase(f, null)
-            db.disableWriteAheadLogging()
-            db.execSQL(
-                "CREATE TABLE savedlist (_id integer PRIMARY KEY AUTOINCREMENT, name VARCHAR, icontype integer, " +
-                    "iconfilepath VARCHAR, entriescount integer, sort integer, categoryid integer, type integer, source integer)"
-            )
-            db.execSQL(
-                "CREATE TABLE savedentries (_id integer PRIMARY KEY AUTOINCREMENT, savedlistid integer, " +
-                    "boldstatus integer, underlinestatus integer, type integer, content text, htmlcontent text, " +
-                    "htmlcontentpresent integer, align integer, qrsize integer, filepath text, sort integer, " +
-                    "codepagenumber integer, enocding VARCHAR, isrtl integer, textspecialttributes VARCHAR, " +
-                    "imgcontent text, htmleditable integer, subtype INTEGER DEFAULT 0, " +
-                    "FOREIGN KEY(savedlistid) REFERENCES savedlist(_id) ON DELETE CASCADE)"
-            )
-            db.beginTransaction()
-            try {
-                for (t in library.take(MAX)) {
-                    val lv = ContentValues()
-                    lv.put("name", t.name)
-                    lv.put("entriescount", t.items.size)
-                    lv.put("type", 0)
-                    val lid = db.insert("savedlist", null, lv)
-                    t.items.forEachIndexed { j, ln ->
-                        db.insert("savedentries", null, entryValues(lid, j + 1, ln))
-                    }
-                }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
-            }
-            db.execSQL("PRAGMA user_version = 41")
-            db.close()
-            contentResolver.openOutputStream(uri, "wt")!!.use { out ->
-                f.inputStream().use { it.copyTo(out) }
-            }
-            toast("Berhasil diekspor: ${minOf(library.size, MAX)} struk")
-        } catch (e: Exception) {
-            toast("Gagal ekspor: ${e.message}")
-        }
-    }
-
-    // ---------- Printer ----------
-
-    private fun hasBtPermission() =
-        Build.VERSION.SDK_INT < 31 ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-
-    @SuppressLint("MissingPermission")
-    private fun loadPrinters() {
-        val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
-        devices = adapter?.bondedDevices?.toList() ?: emptyList()
-        val last = getSharedPreferences("struk", MODE_PRIVATE).getString("btAddr", null)
-            ?: getSharedPreferences("p", MODE_PRIVATE).getString("btAddr", null)
-        val idx = devices.indexOfFirst { it.address == last }
-        printerIdx = if (idx >= 0) idx else 0
-    }
-
-    private fun fill(s: String, no: Int): String {
-        val now = Date()
-        var r = s
-        r = Regex("#date\\d*#").replace(r) {
-            SimpleDateFormat("dd/MM/yyyy", Locale("id", "ID")).format(now)
-        }
-        r = r.replace("#time12#", SimpleDateFormat("hh:mm a", Locale.US).format(now))
-        r = r.replace("#time24#", SimpleDateFormat("HH:mm", Locale.US).format(now))
-        r = r.replace("#myno#", no.toString().padStart(4, '0'))
-        return r
-    }
-
-    private fun wrapText(src: String, w: Int): List<String> {
-        val res = mutableListOf<String>()
-        for (line in src.split("\n")) {
-            var l = line.trim()
-            if (l.isEmpty()) { res.add(""); continue }
-            while (l.length > w) {
-                var cut = l.lastIndexOf(' ', w)
-                if (cut <= 0) cut = w
-                res.add(l.substring(0, cut).trimEnd())
-                l = l.substring(cut).trimStart()
-            }
-            res.add(l)
-        }
-        return res
-    }
-
-    private fun twoCols(l: String, r: String, c: Int): List<String> {
-        if (l.length + r.length + 1 <= c) {
-            return listOf(l + " ".repeat(c - l.length - r.length) + r)
-        }
-        val res = wrapText(l, c).toMutableList()
-        if (r.isNotEmpty()) res.add(" ".repeat(maxOf(c - r.length, 0)) + r)
-        return res
-    }
-
-    private fun repeatTo(pattern: String, n: Int): String {
-        val p = pattern.ifEmpty { "-" }
-        val sb = StringBuilder()
-        while (sb.length < n) sb.append(p)
-        return sb.substring(0, n)
-    }
-
-    private fun clean(s: String) = s
-        .replace('\u2019', '\'').replace('\u2018', '\'')
-        .replace('\u201C', '"').replace('\u201D', '"')
-        .replace('\u2013', '-').replace('\u2014', '-')
-        .replace("\u2026", "...").replace('\u00A0', ' ')
-
-    private fun buildJob(no: Int, list: List<Line>): ByteArray {
-        val cols = if (widthIdx == 0) 32 else 48
-        val out = ByteArrayOutputStream()
-        fun cmd(vararg b: Int) = out.write(ByteArray(b.size) { b[it].toByte() })
-        fun w(s: String) = out.write(clean(s).toByteArray(Charsets.ISO_8859_1))
-
-        cmd(0x1B, 0x40) // reset
-        for (ln in list) {
-            val big = ln.big && ln.kind != LINE
-            val c = if (big) cols / 2 else cols
-            cmd(0x1D, 0x21, if (big) 0x11 else 0x00)
-            cmd(0x1B, 0x45, if (ln.bold && ln.kind != LINE) 1 else 0)
-            when (ln.kind) {
-                LINE -> {
-                    cmd(0x1B, 0x61, 0)
-                    w(repeatTo(fill(ln.text, no), cols) + "\n")
-                }
-                TWO -> {
-                    cmd(0x1B, 0x61, 0)
-                    for (t in twoCols(fill(ln.text, no).trim(), fill(ln.right, no).trim(), c)) w(t + "\n")
-                }
-                else -> {
-                    cmd(0x1B, 0x61, ln.align.coerceIn(0, 2))
-                    for (t in wrapText(fill(ln.text, no), c)) w(t + "\n")
+                row.addView(
+                    col("Kanan", e2, rb, ru, rs, { rb = it }, { ru = it }, { rs = it }),
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(6) }
+                )
+                body.addView(row, lpTop(8))
+                body.addView(toggle("≡  Ratakan kanan", just, 16) { just = it }.apply {
+                    layoutParams = lpTop(14)
+                })
+                commit = {
+                    ln.text = e1.text.toString(); ln.right = e2.text.toString()
+                    ln.bold = lb; ln.under = lu; ln.size = ls
+                    ln.rbold = rb; ln.runder = ru; ln.rsize = rs
+                    ln.justify = just
                 }
             }
-        }
-        cmd(0x1B, 0x45, 0, 0x1B, 0x61, 0, 0x1D, 0x21, 0)
-        w("\n\n\n\n")
-        if (cutPaper) cmd(0x1D, 0x56, 0x42, 0x00)
-        return out.toByteArray()
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun sendToPrinter(data: ByteArray, okMsg: String, onOk: () -> Unit = {}) {
-        val device = devices.getOrNull(printerIdx)
-        if (device == null) { toast("Pair printer di pengaturan Bluetooth dulu"); return }
-        Thread {
-            var s: BluetoothSocket? = null
-            try {
-                s = device.createRfcommSocketToServiceRecord(sppUuid)
-                s.connect()
-                s.outputStream.write(data)
-                s.outputStream.flush()
-                Thread.sleep(1500)
-                onOk()
-                runOnUiThread { toast(okMsg) }
-            } catch (e: Exception) {
-                runOnUiThread { toast("Gagal print: ${e.message}") }
-            } finally {
-                try { s?.close() } catch (_: Exception) {}
-            }
-        }.start()
-    }
-
-    private fun printTemplate(t: Tpl) {
-        if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
-        saveLibrary()
-        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
-        val no = prefs.getInt("myno", 1)
-        sendToPrinter(buildJob(no, t.items), "Selesai dicetak") {
-            prefs.edit().putInt("myno", no + 1).apply()
-            logPrint()
-        }
-    }
-
-    private fun feedPaper() {
-        sendToPrinter(byteArrayOf(0x1B, 0x40, 0x0A, 0x0A, 0x0A, 0x0A), "Kertas dimasukkan")
-    }
-
-    private fun shareText() {
-        val cols = if (widthIdx == 0) 32 else 48
-        val no = getSharedPreferences("struk", MODE_PRIVATE).getInt("myno", 1)
-        val sb = StringBuilder()
-        for (ln in lines) {
-            when (ln.kind) {
-                LINE -> sb.append(repeatTo(fill(ln.text, no), cols)).append('\n')
-                TWO -> for (t in twoCols(fill(ln.text, no).trim(), fill(ln.right, no).trim(), cols)) {
-                    sb.append(t).append('\n')
+            LINE -> {
+                val e = boxField("Karakter garis", ln.text)
+                mainEdit = e
+                body.addView(e, lpTop(8))
+                val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (ch in listOf("-", "=", "*", "_", ".", "~", "#")) {
+                    chips.addView(
+                        chip(ch) { e.setText(ch) },
+                        LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }
+                    )
                 }
-                else -> for (t in wrapText(fill(ln.text, no), cols)) sb.append(t).append('\n')
+                val hs = HorizontalScrollView(this)
+                hs.addView(chips)
+                body.addView(hs, lpTop(12))
+                commit = { ln.text = e.text.toString().ifEmpty { "-" } }
             }
-        }
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, sb.toString())
-        }
-        startActivity(Intent.createChooser(send, "Bagikan"))
-    }
-
-    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
-}
+            IMAGE -> {
+                var pct = ln.size.coerceIn(10, 100)
+                var align = ln.align
+                var dither = ln.dither
+                var name = ln.text
+                val img = ImageView(this).apply {
+                    setBackgroundColor(Color.WHITE)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                }
+                fun showImg() {
+                    val bmp = BitmapFactory.decodeFile(File(imagesDir, name).path)
+                    if (bmp != null) img.setImageBitmap(bmp) else img.setImageResource(android.R.drawable.ic_menu_gallery)
+                }
+                showImg()
+                body.addView(img, lp(MATCH, dp(160)).apply { topMargin = dp(8) })
+                body.addView(chip("Ganti gambar") {
+                    onImagePicked = { n -> name = n; ln.text = n; showImg() }
+                    pickImage.launch(arrayOf("image/*"))
+                }, lpTop(10))
+                body.addView(seek(10, 100, pct, "Lebar gambar", "%") { pct = it }, lpTop(12))
+                body.addView(lbl("Perataan"))
+                body.addView(segmented(listOf("Kiri", "Tengah", "Kanan"), align) { align = it })
+                body.addView(toggle("Dithering (untuk foto)", dither, 16) { dither = it }.apply {
+                    layoutParams = lpTop(14)
+                })
+                commit = { ln.size = pct; ln.align = align; ln.dither = dither; ln.text = name }
+            }
+            SPECIAL -> {
+                var bold = ln.bold; var under = ln.under; var ital = ln.ital
+                var align = ln.align; var size = ln.size.coerceIn(6, 60); var font = ln.font
+                val e = boxField("Teks", ln.text, true)
+                track(e)
+                mainEdit = e
+                focused = e
+                body.addView(e, lpTop(8))
+                val tg = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                tg.addView(toggle("B", bold, 16) { bold = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+                tg.addView(toggle("U", under, 16) { under = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { margi
