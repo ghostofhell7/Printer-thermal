@@ -5,15 +5,17 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -23,7 +25,9 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
@@ -41,6 +45,7 @@ class StrukActivity : AppCompatActivity() {
         const val TEXT = 0
         const val LINE = 15
         const val TWO = 16
+        const val MAX = 10
     }
 
     private class Line(
@@ -52,24 +57,31 @@ class StrukActivity : AppCompatActivity() {
         var align: Int
     )
 
+    private class Tpl(var name: String, val items: MutableList<Line>)
+
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
     private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
 
-    private val lines = mutableListOf<Line>()
-    private var templateIds: List<Long> = emptyList()
+    private val library = mutableListOf<Tpl>()
+    private var cur = -1
+    private var lines: MutableList<Line> = mutableListOf()
     private var devices: List<BluetoothDevice> = emptyList()
+    private var printerIdx = 0
+    private var widthIdx = 0
 
-    private lateinit var tvInfo: TextView
-    private lateinit var spTemplate: Spinner
+    private lateinit var root: LinearLayout
     private lateinit var container: LinearLayout
-    private lateinit var spPrinter: Spinner
-    private lateinit var spWidth: Spinner
 
     private val dbFile get() = File(cacheDir, "struk.db")
 
     private val pickDb = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) openDb(uri)
+        if (uri != null) importDb(uri)
+    }
+    private val createDb = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) exportDb(uri)
     }
     private val askPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) loadPrinters() else toast("Izin Bluetooth diperlukan")
@@ -78,98 +90,46 @@ class StrukActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Struk dari File"
-        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        widthIdx = getSharedPreferences("struk", MODE_PRIVATE).getInt("width", 0)
 
-        val root = LinearLayout(this).apply {
+        root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setBackgroundColor(0xFFF2F2F2.toInt())
         }
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(root)
+        loadLibrary()
 
-        root.addView(Button(this).apply {
-            text = "Buka file template (.db)"
-            setOnClickListener { pickDb.launch(arrayOf("*/*")) }
-        })
-        tvInfo = TextView(this).apply {
-            text = "Belum ada file dibuka"
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        root.addView(tvInfo)
-        spTemplate = Spinner(this)
-        root.addView(spTemplate)
-        root.addView(Button(this).apply {
-            text = "Buka template terpilih"
-            setOnClickListener { loadSelected() }
-        })
-
-        root.addView(label("Baris struk (tiap baris diedit sendiri)"))
-        root.addView(TextView(this).apply {
-            text = "Kode otomatis: #date2# tanggal, #time12# / #time24# jam, #myno# nomor urut"
-            textSize = 12f
-        })
-        container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(container)
-
-        val addRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        addRow.addView(Button(this).apply {
-            text = "+ Teks"
-            setOnClickListener {
-                lines.add(Line(TEXT, "", "", false, false, 0)); rebuild()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (cur >= 0) {
+                    saveLibrary()
+                    showLibrary()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
             }
-        }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addRow.addView(Button(this).apply {
-            text = "+ Kiri-kanan"
-            setOnClickListener {
-                lines.add(Line(TWO, "", "", false, false, 0)); rebuild()
-            }
-        }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        addRow.addView(Button(this).apply {
-            text = "+ Garis"
-            setOnClickListener {
-                lines.add(Line(LINE, "-", "", false, false, 0)); rebuild()
-            }
-        }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        root.addView(addRow)
-
-        root.addView(label("Printer"))
-        spPrinter = Spinner(this)
-        spWidth = Spinner(this)
-        spWidth.items(listOf("58 mm", "80 mm"))
-        spWidth.setSelection(prefs.getInt("width", 0))
-        root.addView(spPrinter)
-        root.addView(spWidth)
-
-        root.addView(Button(this).apply {
-            text = "KOSONGKAN"
-            setOnClickListener { lines.clear(); rebuild() }
-        })
-        root.addView(Button(this).apply {
-            text = "PRINT"
-            setOnClickListener { doPrint() }
         })
 
-        restoreDraft()
-        rebuild()
-
+        showLibrary()
         if (hasBtPermission()) loadPrinters() else askPerm.launch(Manifest.permission.BLUETOOTH_CONNECT)
     }
 
     override fun onPause() {
         super.onPause()
-        saveDraft()
+        saveLibrary()
     }
 
-    // ---------- Tampilan ----------
+    // ---------- Util tampilan ----------
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
 
     private fun label(t: String) = TextView(this).apply {
         text = t
         textSize = 14f
-        setPadding(0, dp(16), 0, dp(4))
+        setPadding(0, dp(12), 0, dp(4))
     }
 
     private fun field(hint: String, text: String, multi: Boolean = false) = EditText(this).apply {
@@ -183,113 +143,458 @@ class StrukActivity : AppCompatActivity() {
         adapter = ArrayAdapter(this@StrukActivity, android.R.layout.simple_spinner_dropdown_item, list)
     }
 
-    private fun EditText.onChange(f: (String) -> Unit) {
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
-            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) { f(s.toString()) }
+    // ---------- Daftar struk (maks. 10) ----------
+
+    private fun showLibrary() {
+        cur = -1
+        root.removeAllViews()
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(8), dp(8), 0)
+        }
+        top.addView(Button(this).apply {
+            text = "Impor .db"
+            setOnClickListener { pickDb.launch(arrayOf("*/*")) }
+        }, lp(0, WRAP, 1f))
+        top.addView(Button(this).apply {
+            text = "Ekspor .db"
+            setOnClickListener {
+                if (library.isEmpty()) toast("Belum ada struk untuk diekspor")
+                else createDb.launch("struk-template.db")
+            }
+        }, lp(0, WRAP, 1f))
+        top.addView(Button(this).apply {
+            text = "+ Baru"
+            setOnClickListener { newTemplate() }
+        }, lp(0, WRAP, 1f))
+        root.addView(top, lp(MATCH, WRAP))
+
+        root.addView(TextView(this).apply {
+            text = "Struk tersimpan: ${library.size}/$MAX"
+            setPadding(dp(16), dp(8), dp(16), dp(4))
         })
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), 0, dp(8), dp(8))
+        }
+        if (library.isEmpty()) {
+            box.addView(TextView(this).apply {
+                text = "Belum ada struk.\nTekan Impor .db atau + Baru."
+                setPadding(dp(8), dp(16), dp(8), dp(16))
+            })
+        }
+        library.forEachIndexed { i, t -> box.addView(libRow(i, t)) }
+        val sv = ScrollView(this)
+        sv.addView(box)
+        root.addView(sv, lp(MATCH, 0, 1f))
+    }
+
+    private fun libRow(i: Int, t: Tpl): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(16), dp(12), dp(8), dp(12))
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
+            isClickable = true
+            setOnClickListener { showEditor(i) }
+        }
+        row.addView(TextView(this).apply {
+            text = t.name + "\n" + t.items.size + " baris"
+            textSize = 16f
+        }, lp(0, WRAP, 1f))
+        row.addView(Button(this).apply {
+            text = "⋮"
+            setOnClickListener { templateMenu(i) }
+        })
+        return row
+    }
+
+    private fun templateMenu(i: Int) {
+        val t = library[i]
+        AlertDialog.Builder(this)
+            .setTitle(t.name)
+            .setItems(arrayOf("Edit judul", "Clone", "Hapus")) { _, which ->
+                when (which) {
+                    0 -> renameDialog(i) { showLibrary() }
+                    1 -> cloneTemplate(i)
+                    else -> AlertDialog.Builder(this)
+                        .setMessage("Hapus struk \"${t.name}\"?")
+                        .setPositiveButton("Ya") { _, _ ->
+                            library.removeAt(i)
+                            saveLibrary()
+                            showLibrary()
+                        }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                }
+            }
+            .show()
+    }
+
+    private fun renameDialog(i: Int, after: () -> Unit) {
+        val e = field("Judul struk", library[i].name)
+        val body = LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0) }
+        body.addView(e, lp(MATCH, WRAP))
+        AlertDialog.Builder(this)
+            .setTitle("Edit judul")
+            .setView(body)
+            .setPositiveButton("Simpan") { _, _ ->
+                val n = e.text.toString().trim()
+                if (n.isNotEmpty()) library[i].name = n
+                saveLibrary()
+                after()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun cloneTemplate(i: Int) {
+        if (library.size >= MAX) { toast("Maksimal $MAX struk. Hapus dulu salah satu."); return }
+        val t = library[i]
+        val copy = Tpl(
+            t.name + " (salinan)",
+            t.items.map { Line(it.kind, it.text, it.right, it.bold, it.big, it.align) }.toMutableList()
+        )
+        library.add(i + 1, copy)
+        saveLibrary()
+        showLibrary()
+        toast("Struk disalin")
+    }
+
+    private fun newTemplate() {
+        if (library.size >= MAX) { toast("Maksimal $MAX struk. Hapus dulu salah satu."); return }
+        library.add(Tpl("Struk ${library.size + 1}", mutableListOf()))
+        saveLibrary()
+        showEditor(library.size - 1)
+    }
+
+    // ---------- Layar edit ----------
+
+    private fun showEditor(i: Int) {
+        cur = i
+        lines = library[i].items
+        root.removeAllViews()
+
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(4))
+        }
+        head.addView(Button(this).apply {
+            text = "←"
+            setOnClickListener { saveLibrary(); showLibrary() }
+        })
+        head.addView(TextView(this).apply {
+            text = library[i].name + "  ✎"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(8), 0, 0, 0)
+            setOnClickListener { renameDialog(i) { showEditor(i) } }
+        }, lp(0, WRAP, 1f))
+        root.addView(head, lp(MATCH, WRAP))
+
+        container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+        }
+        val paper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(10))
+        }
+        paper.addView(container, lp(MATCH, WRAP))
+        val scroll = ScrollView(this)
+        scroll.addView(paper)
+        root.addView(scroll, lp(MATCH, 0, 1f))
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(4), dp(8), dp(8))
+        }
+        bar.addView(Button(this).apply {
+            text = "+ Entri"
+            setOnClickListener { entriDialog() }
+        }, lp(0, WRAP, 1f))
+        bar.addView(Button(this).apply {
+            text = "Printer"
+            setOnClickListener { printerDialog() }
+        }, lp(0, WRAP, 1f))
+        bar.addView(Button(this).apply {
+            text = "PRINT"
+            setOnClickListener { doPrint() }
+        }, lp(0, WRAP, 1f))
+        root.addView(bar, lp(MATCH, WRAP))
+
+        rebuild()
     }
 
     private fun rebuild() {
         container.removeAllViews()
         if (lines.isEmpty()) {
-            container.addView(TextView(this).apply { text = "(belum ada baris)" })
-            return
+            container.addView(TextView(this).apply {
+                text = "Belum ada baris.\nTekan + Entri untuk menambah."
+                setPadding(dp(12), dp(16), dp(12), dp(16))
+            })
+        } else {
+            lines.forEachIndexed { i, ln ->
+                container.addView(rowView(i, ln))
+                container.addView(
+                    View(this).apply { setBackgroundColor(0xFFEEEEEE.toInt()) },
+                    lp(MATCH, dp(1))
+                )
+            }
         }
-        lines.forEachIndexed { i, ln -> container.addView(card(i, ln)) }
+        saveLibrary()
     }
 
-    private fun card(i: Int, ln: Line): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFF2F2F2.toInt())
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
-        }
-        when (ln.kind) {
-            LINE -> {
-                val e = field("Karakter garis, mis. -", ln.text)
-                e.onChange { ln.text = it }
-                box.addView(e)
-            }
-            TWO -> {
-                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                val l = field("Kiri", ln.text)
-                l.onChange { ln.text = it }
-                val r = field("Kanan", ln.right)
-                r.onChange { ln.right = it }
-                row.addView(l, LinearLayout.LayoutParams(0, WRAP, 1f))
-                row.addView(r, LinearLayout.LayoutParams(0, WRAP, 1f))
-                box.addView(row)
-                box.addView(options(ln, false))
-            }
-            else -> {
-                val e = field("Teks", ln.text, true)
-                e.onChange { ln.text = it }
-                box.addView(e)
-                box.addView(options(ln, true))
-            }
-        }
-        box.addView(actions(i))
-        return box
+    private fun preview(text: String, ln: Line, g: Int): TextView = TextView(this).apply {
+        this.text = if (text.isEmpty()) " " else text
+        setTypeface(Typeface.MONOSPACE, if (ln.bold) Typeface.BOLD else Typeface.NORMAL)
+        textSize = if (ln.big) 22f else 14f
+        setTextColor(Color.BLACK)
+        gravity = g
     }
 
-    private fun options(ln: Line, withAlign: Boolean): LinearLayout {
+    private fun rowView(i: Int, ln: Line): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            isClickable = true
+            setOnClickListener { editLine(i) }
         }
-        row.addView(CheckBox(this).apply {
-            text = "Tebal"
-            isChecked = ln.bold
-            setOnCheckedChangeListener { _, v -> ln.bold = v }
+        row.addView(TextView(this).apply {
+            text = (i + 1).toString().padStart(2, '0')
+            textSize = 11f
+            setTextColor(0xFF888888.toInt())
+            minWidth = dp(30)
         })
-        row.addView(CheckBox(this).apply {
-            text = "Besar"
-            isChecked = ln.big
-            setOnCheckedChangeListener { _, v -> ln.big = v }
-        })
-        if (withAlign) {
-            val names = listOf("Kiri", "Tengah", "Kanan")
-            row.addView(Button(this).apply {
-                text = names[ln.align.coerceIn(0, 2)]
-                setOnClickListener {
-                    ln.align = (ln.align + 1) % 3
-                    text = names[ln.align]
-                }
-            })
+        val content: View = when (ln.kind) {
+            LINE -> preview(repeatTo(ln.text, 32), ln, Gravity.START).apply { maxLines = 1 }
+            TWO -> LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(preview(ln.text, ln, Gravity.START), lp(0, WRAP, 1f))
+                addView(preview(ln.right, ln, Gravity.END), lp(WRAP, WRAP))
+            }
+            else -> preview(
+                ln.text, ln,
+                when (ln.align) { 1 -> Gravity.CENTER_HORIZONTAL; 2 -> Gravity.END; else -> Gravity.START }
+            )
         }
+        row.addView(content, lp(0, WRAP, 1f))
         return row
     }
 
-    private fun actions(i: Int): LinearLayout {
-        val row = LinearLayout(this).apply {
+    private fun editLine(i: Int) {
+        val ln = lines[i]
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val e1 = field(
+            when (ln.kind) { TWO -> "Kiri"; LINE -> "Karakter garis, mis. -"; else -> "Teks" },
+            ln.text, ln.kind == TEXT
+        )
+        body.addView(e1)
+        var e2: EditText? = null
+        if (ln.kind == TWO) {
+            e2 = field("Kanan", ln.right)
+            body.addView(e2)
+        }
+        var bold = ln.bold
+        var big = ln.big
+        var align = ln.align.coerceIn(0, 2)
+        if (ln.kind != LINE) {
+            val opt = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            opt.addView(CheckBox(this).apply {
+                text = "Tebal"
+                isChecked = bold
+                setOnCheckedChangeListener { _, v -> bold = v }
+            })
+            opt.addView(CheckBox(this).apply {
+                text = "Besar"
+                isChecked = big
+                setOnCheckedChangeListener { _, v -> big = v }
+            })
+            if (ln.kind == TEXT) {
+                val names = listOf("Kiri", "Tengah", "Kanan")
+                opt.addView(Button(this).apply {
+                    text = names[align]
+                    setOnClickListener {
+                        align = (align + 1) % 3
+                        text = names[align]
+                    }
+                })
+            }
+            body.addView(opt)
+        }
+
+        fun commit() {
+            ln.text = e1.text.toString()
+            e2?.let { ln.right = it.text.toString() }
+            ln.bold = bold
+            ln.big = big
+            ln.align = align
+        }
+
+        var dlg: AlertDialog? = null
+        val act = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        row.addView(Button(this).apply {
+        act.addView(Button(this).apply {
             text = "↑"
             setOnClickListener {
-                if (i > 0) { lines.add(i - 1, lines.removeAt(i)); rebuild() }
+                commit()
+                if (i > 0) lines.add(i - 1, lines.removeAt(i))
+                rebuild()
+                dlg?.dismiss()
             }
         })
-        row.addView(Button(this).apply {
+        act.addView(Button(this).apply {
             text = "↓"
             setOnClickListener {
-                if (i < lines.size - 1) { lines.add(i + 1, lines.removeAt(i)); rebuild() }
+                commit()
+                if (i < lines.size - 1) lines.add(i + 1, lines.removeAt(i))
+                rebuild()
+                dlg?.dismiss()
             }
         })
-        row.addView(Button(this).apply {
+        act.addView(Button(this).apply {
             text = "Hapus"
-            setOnClickListener { lines.removeAt(i); rebuild() }
+            setOnClickListener {
+                lines.removeAt(i)
+                rebuild()
+                dlg?.dismiss()
+            }
         })
-        return row
+        body.addView(act)
+
+        val sv = ScrollView(this)
+        sv.addView(body)
+        dlg = AlertDialog.Builder(this)
+            .setTitle("Baris ${i + 1}")
+            .setView(sv)
+            .setPositiveButton("Simpan") { _, _ -> commit(); rebuild() }
+            .setNegativeButton("Batal", null)
+            .create()
+        dlg?.show()
     }
 
-    // ---------- Buka file .db ----------
+    private fun entriDialog() {
+        val items = arrayOf("Teks", "Kiri-kanan (menu & harga)", "Garis pemisah", "Hapus semua baris")
+        AlertDialog.Builder(this)
+            .setTitle("Tambah entri")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> { lines.add(Line(TEXT, "", "", false, false, 0)); rebuild(); editLine(lines.size - 1) }
+                    1 -> { lines.add(Line(TWO, "", "", false, false, 0)); rebuild(); editLine(lines.size - 1) }
+                    2 -> { lines.add(Line(LINE, "-", "", false, false, 0)); rebuild(); editLine(lines.size - 1) }
+                    else -> AlertDialog.Builder(this)
+                        .setMessage("Hapus semua baris?")
+                        .setPositiveButton("Ya") { _, _ -> lines.clear(); rebuild() }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                }
+            }
+            .show()
+    }
 
-    private fun openDb(uri: Uri) {
+    @SuppressLint("MissingPermission")
+    private fun printerDialog() {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val names = if (devices.isEmpty()) listOf("(belum ada printer ter-pair)")
+        else devices.map { it.name ?: it.address }
+        val sp1 = Spinner(this)
+        sp1.items(names)
+        sp1.setSelection(printerIdx.coerceIn(0, maxOf(names.size - 1, 0)))
+        val sp2 = Spinner(this)
+        sp2.items(listOf("58 mm", "80 mm"))
+        sp2.setSelection(widthIdx)
+        body.addView(label("Printer Bluetooth"))
+        body.addView(sp1)
+        body.addView(label("Lebar kertas"))
+        body.addView(sp2)
+        AlertDialog.Builder(this)
+            .setTitle("Printer")
+            .setView(body)
+            .setPositiveButton("OK") { _, _ ->
+                printerIdx = sp1.selectedItemPosition
+                widthIdx = sp2.selectedItemPosition
+                saveLibrary()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // ---------- Simpan / muat daftar struk ----------
+
+    private fun parseLines(a: JSONArray): MutableList<Line> {
+        val out = mutableListOf<Line>()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            out.add(
+                Line(
+                    o.optInt("k", TEXT), o.optString("x"), o.optString("r"),
+                    o.optBoolean("b"), o.optBoolean("g"), o.optInt("a")
+                )
+            )
+        }
+        return out
+    }
+
+    private fun loadLibrary() {
+        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        try {
+            val s = prefs.getString("library", null)
+            if (s != null) {
+                val arr = JSONArray(s)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    library.add(Tpl(o.optString("n", "Struk"), parseLines(o.getJSONArray("l"))))
+                }
+            } else {
+                val d = prefs.getString("draft", null)
+                if (d != null) library.add(Tpl("Struk 1", parseLines(JSONArray(d))))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveLibrary() {
+        val arr = JSONArray()
+        for (t in library) {
+            val ls = JSONArray()
+            for (ln in t.items) {
+                ls.put(
+                    JSONObject().put("k", ln.kind).put("x", ln.text).put("r", ln.right)
+                        .put("b", ln.bold).put("g", ln.big).put("a", ln.align)
+                )
+            }
+            arr.put(JSONObject().put("n", t.name).put("l", ls))
+        }
+        val ed = getSharedPreferences("struk", MODE_PRIVATE).edit()
+            .putString("library", arr.toString())
+            .putInt("width", widthIdx)
+        val addr = devices.getOrNull(printerIdx)?.address
+        if (addr != null) ed.putString("btAddr", addr)
+        ed.apply()
+    }
+
+    // ---------- Impor / ekspor .db ----------
+
+    private fun importDb(uri: Uri) {
+        val free = MAX - library.size
+        if (free <= 0) { toast("Sudah $MAX struk. Hapus dulu salah satu."); return }
         try {
             contentResolver.openInputStream(uri)!!.use { input ->
                 dbFile.outputStream().use { input.copyTo(it) }
@@ -304,26 +609,34 @@ class StrukActivity : AppCompatActivity() {
                 }
             }
             db.close()
-            if (ids.isEmpty()) { toast("Tidak ada template di file ini"); return }
-            templateIds = ids
-            spTemplate.items(names)
-            tvInfo.text = "${ids.size} template ditemukan. Pilih satu, lalu tekan Buka template terpilih."
+            if (ids.isEmpty()) { toast("Tidak ada struk di file ini"); return }
+
+            val checked = BooleanArray(names.size) { it < free }
+            AlertDialog.Builder(this)
+                .setTitle("Pilih struk (sisa slot: $free)")
+                .setMultiChoiceItems(names.toTypedArray(), checked) { d, which, isChecked ->
+                    if (isChecked && checked.count { it } > free) {
+                        checked[which] = false
+                        (d as AlertDialog).listView.setItemChecked(which, false)
+                        toast("Sisa slot hanya $free")
+                    }
+                }
+                .setPositiveButton("Impor") { _, _ ->
+                    var n = 0
+                    for (k in ids.indices) {
+                        if (checked[k] && library.size < MAX) {
+                            library.add(Tpl(names[k], readTemplate(ids[k]).toMutableList()))
+                            n++
+                        }
+                    }
+                    saveLibrary()
+                    showLibrary()
+                    toast("$n struk diimpor")
+                }
+                .setNegativeButton("Batal", null)
+                .show()
         } catch (e: Exception) {
             toast("Gagal membuka file: ${e.message}")
-        }
-    }
-
-    private fun loadSelected() {
-        if (templateIds.isEmpty()) { toast("Buka file .db dulu"); return }
-        try {
-            val id = templateIds[spTemplate.selectedItemPosition]
-            val list = readTemplate(id)
-            lines.clear()
-            lines.addAll(list)
-            rebuild()
-            tvInfo.text = "Template dibuka: ${list.size} baris. Edit tiap baris di bawah."
-        } catch (e: Exception) {
-            toast("Gagal membaca template: ${e.message}")
         }
     }
 
@@ -365,37 +678,84 @@ class StrukActivity : AppCompatActivity() {
         return out
     }
 
-    // ---------- Draft ----------
-
-    private fun saveDraft() {
-        val a = JSONArray()
-        for (ln in lines) {
-            a.put(
-                JSONObject().put("k", ln.kind).put("x", ln.text).put("r", ln.right)
-                    .put("b", ln.bold).put("g", ln.big).put("a", ln.align)
-            )
-        }
-        getSharedPreferences("struk", MODE_PRIVATE).edit()
-            .putString("draft", a.toString())
-            .putInt("width", spWidth.selectedItemPosition)
-            .putString("btAddr", devices.getOrNull(spPrinter.selectedItemPosition)?.address)
-            .apply()
-    }
-
-    private fun restoreDraft() {
-        val s = getSharedPreferences("struk", MODE_PRIVATE).getString("draft", null) ?: return
-        try {
-            val a = JSONArray(s)
-            for (i in 0 until a.length()) {
-                val o = a.getJSONObject(i)
-                lines.add(
-                    Line(
-                        o.optInt("k", TEXT), o.optString("x"), o.optString("r"),
-                        o.optBoolean("b"), o.optBoolean("g"), o.optInt("a")
-                    )
+    private fun entryValues(listId: Long, sort: Int, ln: Line): ContentValues {
+        val v = ContentValues()
+        v.put("savedlistid", listId)
+        v.put("sort", sort)
+        v.put("underlinestatus", 0)
+        v.put("subtype", 0)
+        when (ln.kind) {
+            LINE -> {
+                v.put("type", 15)
+                v.put("boldstatus", 0)
+                v.put("align", 0)
+                v.put("content", ln.text.ifEmpty { "-" })
+            }
+            TWO -> {
+                val b = if (ln.bold) 1 else 0
+                val s = if (ln.big) 1 else 0
+                v.put("type", 16)
+                v.put("boldstatus", 0)
+                v.put("align", 0)
+                v.put(
+                    "content",
+                    JSONObject().put("ltextsize", s).put("rtextsize", s).put("justified", 1)
+                        .put("ltext", ln.text).put("lbold", b).put("lunderline", 0)
+                        .put("rtext", ln.right).put("rbold", b).put("runderline", 0).toString()
                 )
             }
-        } catch (_: Exception) {
+            else -> {
+                v.put("type", if (ln.big) 1 else 0)
+                v.put("boldstatus", if (ln.bold) 1 else 0)
+                v.put("align", ln.align.coerceIn(0, 2))
+                v.put("content", ln.text)
+            }
+        }
+        return v
+    }
+
+    private fun exportDb(uri: Uri) {
+        try {
+            val f = File(cacheDir, "export.db")
+            for (s in listOf("", "-journal", "-wal", "-shm")) File(cacheDir, "export.db$s").delete()
+            val db = SQLiteDatabase.openOrCreateDatabase(f, null)
+            db.disableWriteAheadLogging()
+            db.execSQL(
+                "CREATE TABLE savedlist (_id integer PRIMARY KEY AUTOINCREMENT, name VARCHAR, icontype integer, " +
+                    "iconfilepath VARCHAR, entriescount integer, sort integer, categoryid integer, type integer, source integer)"
+            )
+            db.execSQL(
+                "CREATE TABLE savedentries (_id integer PRIMARY KEY AUTOINCREMENT, savedlistid integer, " +
+                    "boldstatus integer, underlinestatus integer, type integer, content text, htmlcontent text, " +
+                    "htmlcontentpresent integer, align integer, qrsize integer, filepath text, sort integer, " +
+                    "codepagenumber integer, enocding VARCHAR, isrtl integer, textspecialttributes VARCHAR, " +
+                    "imgcontent text, htmleditable integer, subtype INTEGER DEFAULT 0, " +
+                    "FOREIGN KEY(savedlistid) REFERENCES savedlist(_id) ON DELETE CASCADE)"
+            )
+            db.beginTransaction()
+            try {
+                for (t in library.take(MAX)) {
+                    val lv = ContentValues()
+                    lv.put("name", t.name)
+                    lv.put("entriescount", t.items.size)
+                    lv.put("type", 0)
+                    val lid = db.insert("savedlist", null, lv)
+                    t.items.forEachIndexed { j, ln ->
+                        db.insert("savedentries", null, entryValues(lid, j + 1, ln))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            db.execSQL("PRAGMA user_version = 41")
+            db.close()
+            contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                f.inputStream().use { it.copyTo(out) }
+            }
+            toast("Berhasil diekspor: ${minOf(library.size, MAX)} struk")
+        } catch (e: Exception) {
+            toast("Gagal ekspor: ${e.message}")
         }
     }
 
@@ -409,14 +769,10 @@ class StrukActivity : AppCompatActivity() {
     private fun loadPrinters() {
         val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
         devices = adapter?.bondedDevices?.toList() ?: emptyList()
-        spPrinter.items(
-            if (devices.isEmpty()) listOf("(belum ada printer ter-pair)")
-            else devices.map { it.name ?: it.address }
-        )
         val last = getSharedPreferences("struk", MODE_PRIVATE).getString("btAddr", null)
             ?: getSharedPreferences("p", MODE_PRIVATE).getString("btAddr", null)
         val idx = devices.indexOfFirst { it.address == last }
-        if (idx >= 0) spPrinter.setSelection(idx)
+        printerIdx = if (idx >= 0) idx else 0
     }
 
     private fun fill(s: String, no: Int): String {
@@ -470,7 +826,7 @@ class StrukActivity : AppCompatActivity() {
         .replace("\u2026", "...").replace('\u00A0', ' ')
 
     private fun buildJob(no: Int): ByteArray {
-        val cols = if (spWidth.selectedItemPosition == 0) 32 else 48
+        val cols = if (widthIdx == 0) 32 else 48
         val out = ByteArrayOutputStream()
         fun cmd(vararg b: Int) = out.write(ByteArray(b.size) { b[it].toByte() })
         fun w(s: String) = out.write(clean(s).toByteArray(Charsets.ISO_8859_1))
@@ -503,10 +859,10 @@ class StrukActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun doPrint() {
-        val device = devices.getOrNull(spPrinter.selectedItemPosition)
+        val device = devices.getOrNull(printerIdx)
         if (device == null) { toast("Pair printer di pengaturan Bluetooth dulu"); return }
-        if (lines.isEmpty()) { toast("Belum ada baris. Buka template atau tambah baris"); return }
-        saveDraft()
+        if (lines.isEmpty()) { toast("Belum ada baris. Tambah entri dulu"); return }
+        saveLibrary()
         val prefs = getSharedPreferences("struk", MODE_PRIVATE)
         val no = prefs.getInt("myno", 1)
         val data = buildJob(no)
