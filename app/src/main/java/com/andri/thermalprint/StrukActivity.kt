@@ -1147,4 +1147,832 @@ class StrukActivity : AppCompatActivity() {
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 tg.addView(toggle("B", bold, 16) { bold = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
-                tg.addView(toggle("U", under, 16) { under = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { margi
+                tg.addView(toggle("U", under, 16) { under = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+                tg.addView(toggle("I", ital, 16) { ital = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(12) })
+                tg.addView(segmented(listOf("Kiri", "Tengah", "Kanan"), align, 13f) { align = it }, lp(0, WRAP, 1f))
+                body.addView(tg, lpTop(12))
+                body.addView(seek(6, 60, size, "Ukuran", "") { size = it }, lpTop(12))
+                body.addView(lbl("Font"))
+                body.addView(fontGrid({ font }) { font = it })
+                commit = {
+                    ln.text = e.text.toString()
+                    ln.bold = bold; ln.under = under; ln.ital = ital
+                    ln.align = align; ln.size = size; ln.font = font
+                }
+            }
+            else -> {
+                var bold = ln.bold; var under = ln.under; var align = ln.align; var size = ln.size
+                val e = boxField("Teks", ln.text, true)
+                track(e)
+                mainEdit = e
+                focused = e
+                body.addView(e, lpTop(8))
+                body.addView(lbl("Format"))
+                val tg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                tg.addView(toggle("B", bold, 22) { bold = it }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(10) })
+                tg.addView(toggle("U", under, 22) { under = it })
+                body.addView(tg)
+                body.addView(lbl("Perataan"))
+                body.addView(segmented(listOf("Kiri", "Tengah", "Kanan"), align) { align = it })
+                body.addView(lbl("Ukuran"))
+                body.addView(segmented(sizes.map { it.name }, size, 14f) { size = it })
+                commit = {
+                    ln.text = e.text.toString()
+                    ln.bold = bold; ln.under = under; ln.align = align; ln.size = size
+                }
+            }
+        }
+
+        val hasDyn = ln.kind == TEXT || ln.kind == TWO || ln.kind == SPECIAL
+        if (hasDyn) {
+            body.addView(
+                tv("Sisipkan tanggal, waktu & nomor urut dengan kolom dinamis", 15f).apply {
+                    background = rounded(infoBg, 16)
+                    setPadding(dp(16), dp(14), dp(16), dp(14))
+                },
+                lpTop(16)
+            )
+        }
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        if (hasDyn) {
+            tools.addView(tv("⚡  Dynamic Fields", 16f, null, true).apply {
+                background = rounded(soft, 16)
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                setOnClickListener {
+                    dynamicDialog { code ->
+                        val t = focused ?: mainEdit
+                        if (t != null) t.text.insert(t.selectionStart.coerceAtLeast(0), code)
+                    }
+                }
+            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(10) })
+        }
+        tools.addView(tv("⋮", 22f, null, true).apply {
+            background = rounded(soft, 16)
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(12), dp(22), dp(12))
+            setOnClickListener {
+                alert()
+                    .setItems(arrayOf("Pindah ke atas", "Pindah ke bawah", "Hapus baris")) { _, w ->
+                        when (w) {
+                            0 -> { commit(); if (i > 0) lines.add(i - 1, lines.removeAt(i)) }
+                            1 -> { commit(); if (i < lines.size - 1) lines.add(i + 1, lines.removeAt(i)) }
+                            else -> lines.removeAt(i)
+                        }
+                        structural = true
+                        dlg.dismiss()
+                    }
+                    .show()
+            }
+        })
+        body.addView(tools, lpTop(12))
+        dlg.show()
+    }
+
+    // ---------- Pengaturan ----------
+
+    @SuppressLint("MissingPermission")
+    private fun settingsDialog() {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        fun lbl(t: String) = tv(t, 14f, sub, true).apply { setPadding(0, dp(12), 0, dp(2)) }
+
+        val names = if (devices.isEmpty()) listOf("(belum ada printer ter-pair)")
+        else devices.map { it.name ?: it.address }
+        val sp1 = Spinner(this)
+        sp1.items(names)
+        sp1.setSelection(printerIdx.coerceIn(0, maxOf(names.size - 1, 0)))
+        val sp2 = Spinner(this)
+        sp2.items(listOf("58 mm", "80 mm"))
+        sp2.setSelection(widthIdx)
+        val cb = CheckBox(this).apply {
+            text = "Potong kertas setelah cetak"
+            isChecked = cutPaper
+            setTextColor(txt)
+        }
+        val sw = SwitchCompat(this).apply {
+            text = "Hubungkan otomatis printer terakhir"
+            isChecked = autoConnect
+            setTextColor(txt)
+        }
+        val spTheme = Spinner(this)
+        spTheme.items(listOf("Terang", "Gelap", "Ikuti sistem"))
+        spTheme.setSelection(themeMode)
+        val keys = fontKeys()
+        val spFont = Spinner(this)
+        spFont.items(keys.map { fontLabel(it) })
+        spFont.setSelection(keys.indexOf(uiFontKey).coerceAtLeast(0))
+
+        body.addView(lbl("Printer Bluetooth"))
+        body.addView(sp1)
+        body.addView(lbl("Lebar kertas"))
+        body.addView(sp2)
+        body.addView(cb, lpTop(8))
+        body.addView(sw, lpTop(8))
+        body.addView(lbl("Tema"))
+        body.addView(spTheme)
+        body.addView(lbl("Font aplikasi"))
+        body.addView(spFont)
+        body.addView(chip("+ Tambah font (.ttf)") { pickFont.launch(arrayOf("*/*")) }, lpTop(10))
+
+        val sv = ScrollView(this)
+        sv.addView(body)
+        alert()
+            .setTitle("Pengaturan")
+            .setView(sv)
+            .setPositiveButton("OK") { _, _ ->
+                printerIdx = sp1.selectedItemPosition
+                widthIdx = sp2.selectedItemPosition
+                cutPaper = cb.isChecked
+                val newAuto = sw.isChecked
+                val newTheme = spTheme.selectedItemPosition
+                val newFont = keys.getOrElse(spFont.selectedItemPosition) { uiFontKey }
+                val needRecreate = newTheme != themeMode || newFont != uiFontKey
+                autoConnect = newAuto
+                themeMode = newTheme
+                uiFontKey = newFont
+                saveLibrary()
+                if (autoConnect) connectAuto() else closeSock()
+                if (needRecreate) recreate()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // ---------- Simpan / muat ----------
+
+    private fun lineToJson(ln: Line) = JSONObject().put("k", ln.kind).put("x", ln.text).put("r", ln.right)
+        .put("b", ln.bold).put("u", ln.under).put("i", ln.ital).put("s", ln.size).put("a", ln.align)
+        .put("rb", ln.rbold).put("ru", ln.runder).put("rs", ln.rsize).put("f", ln.font)
+        .put("j", ln.justify).put("d", ln.dither)
+
+    private fun jsonToLine(o: JSONObject): Line {
+        val size = if (o.has("s")) o.optInt("s", 1) else if (o.optBoolean("g")) 4 else 1
+        return Line(
+            o.optInt("k", TEXT), o.optString("x"), o.optString("r"), o.optBoolean("b"), o.optBoolean("u"),
+            o.optBoolean("i"), size, o.optInt("a"), o.optBoolean("rb"), o.optBoolean("ru"), o.optInt("rs", 1),
+            o.optString("f", "sys:sans-serif"), o.optBoolean("j", true), o.optBoolean("d")
+        )
+    }
+
+    private fun parseLines(a: JSONArray): MutableList<Line> {
+        val out = mutableListOf<Line>()
+        for (i in 0 until a.length()) out.add(jsonToLine(a.getJSONObject(i)))
+        return out
+    }
+
+    private fun loadLibrary() {
+        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        try {
+            val s = prefs.getString("library", null)
+            if (s != null) {
+                val arr = JSONArray(s)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    library.add(Tpl(o.optString("n", "Struk"), parseLines(o.getJSONArray("l"))))
+                }
+            } else {
+                val d = prefs.getString("draft", null)
+                if (d != null) library.add(Tpl("Struk 1", parseLines(JSONArray(d))))
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveLibrary() {
+        val arr = JSONArray()
+        for (t in library) {
+            val ls = JSONArray()
+            for (ln in t.items) ls.put(lineToJson(ln))
+            arr.put(JSONObject().put("n", t.name).put("l", ls))
+        }
+        val ed = getSharedPreferences("struk", MODE_PRIVATE).edit()
+            .putString("library", arr.toString())
+            .putInt("width", widthIdx)
+            .putBoolean("cut", cutPaper)
+            .putBoolean("auto", autoConnect)
+            .putInt("theme", themeMode)
+            .putString("uifont", uiFontKey)
+        val addr = devices.getOrNull(printerIdx)?.address
+        if (addr != null) ed.putString("btAddr", addr)
+        ed.apply()
+    }
+
+    // ---------- Statistik ----------
+
+    private fun logPrint() {
+        val p = getSharedPreferences("struk", MODE_PRIVATE)
+        val old = p.getString("plog", "") ?: ""
+        val list = old.split(",").filter { it.isNotBlank() }.takeLast(299).toMutableList()
+        list.add(System.currentTimeMillis().toString())
+        p.edit().putString("plog", list.joinToString(",")).apply()
+    }
+
+    private fun printedSince(days: Int): Int {
+        val old = getSharedPreferences("struk", MODE_PRIVATE).getString("plog", "") ?: ""
+        val limit = System.currentTimeMillis() - days * 86400000L
+        return old.split(",").mapNotNull { it.toLongOrNull() }.count { it >= limit }
+    }
+
+    // ---------- Impor / ekspor .db ----------
+
+    private fun importDb(uri: Uri) {
+        val free = MAX - library.size
+        if (free <= 0) { toast("Sudah $MAX struk. Hapus dulu salah satu."); return }
+        try {
+            contentResolver.openInputStream(uri)!!.use { input ->
+                dbFile.outputStream().use { input.copyTo(it) }
+            }
+            val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
+            val ids = mutableListOf<Long>()
+            val names = mutableListOf<String>()
+            db.rawQuery("SELECT _id, name FROM savedlist ORDER BY _id", null).use { c ->
+                while (c.moveToNext()) {
+                    ids.add(c.getLong(0))
+                    names.add(c.getString(1) ?: "(tanpa nama)")
+                }
+            }
+            db.close()
+            if (ids.isEmpty()) { toast("Tidak ada struk di file ini"); return }
+
+            val checked = BooleanArray(names.size) { it < free }
+            alert()
+                .setTitle("Pilih struk (sisa slot: $free)")
+                .setMultiChoiceItems(names.toTypedArray(), checked) { d, which, isChecked ->
+                    if (isChecked && checked.count { it } > free) {
+                        checked[which] = false
+                        (d as AlertDialog).listView.setItemChecked(which, false)
+                        toast("Sisa slot hanya $free")
+                    }
+                }
+                .setPositiveButton("Impor") { _, _ ->
+                    var n = 0
+                    for (k in ids.indices) {
+                        if (checked[k] && library.size < MAX) {
+                            library.add(Tpl(names[k], readTemplate(ids[k]).toMutableList()))
+                            n++
+                        }
+                    }
+                    saveLibrary()
+                    showHome()
+                    toast("$n struk diimpor")
+                }
+                .setNegativeButton("Batal", null)
+                .show()
+        } catch (e: Exception) {
+            toast("Gagal membuka file: ${e.message}")
+        }
+    }
+
+    // Asumsi pemetaan ukuran Thermer (kolom subtype): 0=N, 1=DW, 2=DH, 3=M, 4=S
+    private fun subToSize(sub: Int) = when (sub) { 1 -> 2; 2 -> 3; 3 -> 4; 4 -> 0; else -> 1 }
+    private fun sizeToSub(s: Int) = when (s) { 0 -> 4; 1 -> 0; 2 -> 1; 3 -> 2; else -> 3 }
+
+    private fun readTemplate(listId: Long): List<Line> {
+        val db = SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY)
+        val out = mutableListOf<Line>()
+        db.rawQuery(
+            "SELECT type, boldstatus, underlinestatus, align, content, subtype, htmlcontent, imgcontent " +
+                "FROM savedentries WHERE savedlistid=? ORDER BY sort, _id",
+            arrayOf(listId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val type = c.getInt(0)
+                val bold = c.getInt(1) == 1
+                val under = c.getInt(2) == 1
+                val align = c.getInt(3).coerceIn(0, 2)
+                val content = c.getString(4) ?: ""
+                val sub = c.getInt(5)
+                val html = c.getString(6) ?: ""
+                val img = c.getString(7) ?: ""
+                when (type) {
+                    3 -> {
+                        if (img.isNotEmpty()) {
+                            try {
+                                val bytes = Base64.decode(img, Base64.DEFAULT)
+                                imagesDir.mkdirs()
+                                val name = "img-" + System.nanoTime() + ".png"
+                                File(imagesDir, name).writeBytes(bytes)
+                                val pct = try { JSONObject(content).optInt("0", 60) } catch (e: Exception) { 60 }
+                                out.add(Line(IMAGE, text = name, size = pct.coerceIn(10, 100), align = if (align == 0) 1 else align))
+                            } catch (e: Exception) {
+                            }
+                        }
+                    }
+                    14 -> {
+                        var size = 12
+                        try { size = JSONObject(html).optInt("1", 12) } catch (e: Exception) {}
+                        out.add(
+                            Line(
+                                SPECIAL, content, bold = bold, under = under, size = size.coerceIn(6, 60),
+                                align = align, font = "sys:sans-serif-black"
+                            )
+                        )
+                    }
+                    15 -> out.add(Line(LINE, content.ifEmpty { "-" }))
+                    16 -> {
+                        try {
+                            val j = JSONObject(content)
+                            out.add(
+                                Line(
+                                    TWO, j.optString("ltext"), j.optString("rtext"),
+                                    bold = j.optInt("lbold") == 1, under = j.optInt("lunderline") == 1,
+                                    size = if (j.optInt("ltextsize") == 1) 3 else 1,
+                                    rbold = j.optInt("rbold") == 1, runder = j.optInt("runderline") == 1,
+                                    rsize = if (j.optInt("rtextsize") == 1) 3 else 1,
+                                    justify = j.optInt("justified", 1) == 1
+                                )
+                            )
+                        } catch (e: Exception) {
+                            out.add(Line(TEXT, content, bold = bold, align = align))
+                        }
+                    }
+                    else -> out.add(
+                        Line(TEXT, content, bold = bold, under = under, size = subToSize(sub), align = align)
+                    )
+                }
+            }
+        }
+        db.close()
+        return out
+    }
+
+    private fun entryValues(listId: Long, sort: Int, ln: Line): ContentValues {
+        val v = ContentValues()
+        v.put("savedlistid", listId)
+        v.put("sort", sort)
+        v.put("subtype", 0)
+        v.put("underlinestatus", 0)
+        when (ln.kind) {
+            LINE -> {
+                v.put("type", 15); v.put("boldstatus", 0); v.put("align", 0)
+                v.put("content", ln.text.ifEmpty { "-" })
+            }
+            TWO -> {
+                v.put("type", 16); v.put("boldstatus", 0); v.put("align", 0)
+                v.put(
+                    "content",
+                    JSONObject().put("ltextsize", if (ln.size >= 3) 1 else 0)
+                        .put("rtextsize", if (ln.rsize >= 3) 1 else 0)
+                        .put("justified", if (ln.justify) 1 else 0)
+                        .put("ltext", ln.text).put("lbold", if (ln.bold) 1 else 0)
+                        .put("lunderline", if (ln.under) 1 else 0)
+                        .put("rtext", ln.right).put("rbold", if (ln.rbold) 1 else 0)
+                        .put("runderline", if (ln.runder) 1 else 0).toString()
+                )
+            }
+            SPECIAL -> {
+                v.put("type", 14)
+                v.put("boldstatus", if (ln.bold) 1 else 0)
+                v.put("underlinestatus", if (ln.under) 1 else 0)
+                v.put("align", ln.align.coerceIn(0, 2))
+                v.put("content", ln.text)
+                v.put("htmlcontent", JSONObject().put("0", 0).put("1", ln.size).put("2", fontLabel(ln.font)).toString())
+                v.put("textspecialttributes", "{\"tspecialmxchars\":32}")
+            }
+            IMAGE -> {
+                v.put("type", 3); v.put("boldstatus", 0)
+                v.put("align", ln.align.coerceIn(0, 2))
+                v.put("content", JSONObject().put("0", ln.size).put("1", 100).put("2", 1).put("3", 100).toString())
+                v.put("filepath", ln.text)
+                val f = File(imagesDir, ln.text)
+                if (f.exists()) v.put("imgcontent", Base64.encodeToString(f.readBytes(), Base64.NO_WRAP))
+            }
+            else -> {
+                v.put("type", 0)
+                v.put("boldstatus", if (ln.bold) 1 else 0)
+                v.put("underlinestatus", if (ln.under) 1 else 0)
+                v.put("align", ln.align.coerceIn(0, 2))
+                v.put("subtype", sizeToSub(ln.size))
+                v.put("content", ln.text)
+            }
+        }
+        return v
+    }
+
+    private fun exportDb(uri: Uri) {
+        try {
+            val f = File(cacheDir, "export.db")
+            for (s in listOf("", "-journal", "-wal", "-shm")) File(cacheDir, "export.db$s").delete()
+            val db = SQLiteDatabase.openOrCreateDatabase(f, null)
+            db.disableWriteAheadLogging()
+            db.execSQL(
+                "CREATE TABLE savedlist (_id integer PRIMARY KEY AUTOINCREMENT, name VARCHAR, icontype integer, " +
+                    "iconfilepath VARCHAR, entriescount integer, sort integer, categoryid integer, type integer, source integer)"
+            )
+            db.execSQL(
+                "CREATE TABLE savedentries (_id integer PRIMARY KEY AUTOINCREMENT, savedlistid integer, " +
+                    "boldstatus integer, underlinestatus integer, type integer, content text, htmlcontent text, " +
+                    "htmlcontentpresent integer, align integer, qrsize integer, filepath text, sort integer, " +
+                    "codepagenumber integer, enocding VARCHAR, isrtl integer, textspecialttributes VARCHAR, " +
+                    "imgcontent text, htmleditable integer, subtype INTEGER DEFAULT 0, " +
+                    "FOREIGN KEY(savedlistid) REFERENCES savedlist(_id) ON DELETE CASCADE)"
+            )
+            db.beginTransaction()
+            try {
+                for (t in library.take(MAX)) {
+                    val lv = ContentValues()
+                    lv.put("name", t.name)
+                    lv.put("entriescount", t.items.size)
+                    lv.put("type", 0)
+                    val lid = db.insert("savedlist", null, lv)
+                    t.items.forEachIndexed { j, ln ->
+                        db.insert("savedentries", null, entryValues(lid, j + 1, ln))
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            db.execSQL("PRAGMA user_version = 41")
+            db.close()
+            contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+                f.inputStream().use { it.copyTo(out) }
+            }
+            toast("Berhasil diekspor: ${minOf(library.size, MAX)} struk")
+        } catch (e: Exception) {
+            toast("Gagal ekspor: ${e.message}")
+        }
+    }
+
+    // ---------- Printer ----------
+
+    private fun hasBtPermission() =
+        Build.VERSION.SDK_INT < 31 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun loadPrinters() {
+        val adapter = (getSystemService(BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        devices = adapter?.bondedDevices?.toList() ?: emptyList()
+        val last = getSharedPreferences("struk", MODE_PRIVATE).getString("btAddr", null)
+            ?: getSharedPreferences("p", MODE_PRIVATE).getString("btAddr", null)
+        val idx = devices.indexOfFirst { it.address == last }
+        printerIdx = if (idx >= 0) idx else 0
+        connectAuto()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun connectAuto() {
+        if (!autoConnect || !hasBtPermission()) return
+        val d = devices.getOrNull(printerIdx) ?: return
+        Thread {
+            try {
+                synchronized(sockLock) {
+                    val ok = sock?.let { it.isConnected && it.remoteDevice.address == d.address } == true
+                    if (!ok) {
+                        try { sock?.close() } catch (_: Exception) {}
+                        val s = d.createRfcommSocketToServiceRecord(sppUuid)
+                        s.connect()
+                        sock = s
+                    }
+                }
+                runOnUiThread { toast("Printer terhubung: ${d.name ?: d.address}") }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Tidak bisa terhubung otomatis ke printer") }
+            }
+        }.start()
+    }
+
+    private fun closeSock() {
+        Thread {
+            synchronized(sockLock) {
+                try { sock?.close() } catch (_: Exception) {}
+                sock = null
+            }
+        }.start()
+    }
+
+    private fun fill(s: String, no: Int): String {
+        val now = Date()
+        var r = s
+        r = Regex("#date\\d*#").replace(r) {
+            SimpleDateFormat("dd/MM/yyyy", Locale("id", "ID")).format(now)
+        }
+        r = r.replace("#time12#", SimpleDateFormat("hh:mm a", Locale.US).format(now))
+        r = r.replace("#time24#", SimpleDateFormat("HH:mm", Locale.US).format(now))
+        r = r.replace("#myno#", no.toString().padStart(4, '0'))
+        return r
+    }
+
+    private fun wrapText(src: String, w: Int): List<String> {
+        val res = mutableListOf<String>()
+        for (line in src.split("\n")) {
+            var l = line.trim()
+            if (l.isEmpty()) { res.add(""); continue }
+            while (l.length > w) {
+                var cut = l.lastIndexOf(' ', w)
+                if (cut <= 0) cut = w
+                res.add(l.substring(0, cut).trimEnd())
+                l = l.substring(cut).trimStart()
+            }
+            res.add(l)
+        }
+        return res
+    }
+
+    private fun wrapPx(src: String, paint: Paint, maxW: Float): List<String> {
+        val res = mutableListOf<String>()
+        var l = src.trimEnd()
+        while (l.isNotEmpty() && paint.measureText(l) > maxW) {
+            var n = paint.breakText(l, true, maxW, null)
+            if (n <= 0) n = 1
+            var cut = l.lastIndexOf(' ', n)
+            if (cut <= 0) cut = n
+            res.add(l.substring(0, cut).trimEnd())
+            l = l.substring(cut).trimStart()
+        }
+        res.add(l)
+        return res
+    }
+
+    private fun repeatTo(pattern: String, n: Int): String {
+        val p = pattern.ifEmpty { "-" }
+        val sb = StringBuilder()
+        while (sb.length < n) sb.append(p)
+        return sb.substring(0, n)
+    }
+
+    private fun clean(s: String) = s
+        .replace('\u2019', '\'').replace('\u2018', '\'')
+        .replace('\u201C', '"').replace('\u201D', '"')
+        .replace('\u2013', '-').replace('\u2014', '-')
+        .replace("\u2026", "...").replace('\u00A0', ' ')
+
+    private fun rasterBytes(bmp: Bitmap, threshold: Int): ByteArray {
+        val w = bmp.width
+        val h = bmp.height
+        val bpr = w / 8
+        val out = ByteArrayOutputStream()
+        var y = 0
+        while (y < h) {
+            val rows = minOf(64, h - y)
+            out.write(byteArrayOf(0x1D, 0x76, 0x30, 0x00,
+                (bpr and 0xFF).toByte(), (bpr shr 8).toByte(),
+                (rows and 0xFF).toByte(), (rows shr 8).toByte()))
+            for (r in 0 until rows) for (bx in 0 until bpr) {
+                var b = 0
+                for (bit in 0 until 8) {
+                    val px = bmp.getPixel(bx * 8 + bit, y + r)
+                    val lum = 0.299 * Color.red(px) + 0.587 * Color.green(px) + 0.114 * Color.blue(px)
+                    if (Color.alpha(px) > 128 && lum < threshold) b = b or (0x80 shr bit)
+                }
+                out.write(b)
+            }
+            y += rows
+        }
+        return out.toByteArray()
+    }
+
+    // Teks Khusus: digambar dengan font pilihan lalu dicetak sebagai gambar
+    private fun specialRaster(ln: Line, no: Int, dots: Int): ByteArray {
+        val paint = Paint().apply {
+            isAntiAlias = true
+            color = Color.BLACK
+            typeface = typefaceFor(ln.font, ln.bold, ln.ital)
+            textSize = ln.size.coerceIn(6, 60) * 2f
+            isUnderlineText = ln.under
+        }
+        val text = fill(ln.text, no)
+        val all = text.split("\n").flatMap { if (it.isBlank()) listOf("") else wrapPx(it, paint, dots.toFloat()) }
+        val fm = paint.fontMetrics
+        val lineH = Math.ceil((fm.descent - fm.ascent).toDouble()).toInt() + 4
+        val out = ByteArrayOutputStream()
+        for (line in all) {
+            val bmp = Bitmap.createBitmap(dots, lineH, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.drawColor(Color.WHITE)
+            if (line.isNotEmpty()) {
+                val tw = paint.measureText(line)
+                val x = when (ln.align) { 1 -> (dots - tw) / 2f; 2 -> dots - tw; else -> 0f }
+                c.drawText(line, x, -fm.ascent + 2f, paint)
+            }
+            out.write(rasterBytes(bmp, 170))
+        }
+        return out.toByteArray()
+    }
+
+    // Gambar: skala sesuai lebar, hitam-putih (opsional dithering), rata kiri/tengah/kanan
+    private fun imageRaster(ln: Line, dots: Int): ByteArray? {
+        val src = BitmapFactory.decodeFile(File(imagesDir, ln.text).path) ?: return null
+        val w = ((dots * ln.size.coerceIn(10, 100) / 100) / 8 * 8).coerceAtLeast(8)
+        val h = (src.height * w.toFloat() / src.width).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(src, w, h, true)
+        val gray = FloatArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val px = scaled.getPixel(x, y)
+            val a = Color.alpha(px) / 255f
+            val lum = 0.299f * Color.red(px) + 0.587f * Color.green(px) + 0.114f * Color.blue(px)
+            gray[y * w + x] = lum * a + 255f * (1f - a)
+        }
+        if (ln.dither) {
+            for (y in 0 until h) for (x in 0 until w) {
+                val idx = y * w + x
+                val old = gray[idx]
+                val nv = if (old < 128f) 0f else 255f
+                gray[idx] = nv
+                val err = old - nv
+                if (x + 1 < w) gray[idx + 1] += err * 7f / 16f
+                if (y + 1 < h) {
+                    if (x > 0) gray[idx + w - 1] += err * 3f / 16f
+                    gray[idx + w] += err * 5f / 16f
+                    if (x + 1 < w) gray[idx + w + 1] += err * 1f / 16f
+                }
+            }
+        }
+        val bprFull = dots / 8
+        val bpw = w / 8
+        val xoff = when (ln.align) { 1 -> (dots - w) / 2 / 8; 2 -> (dots - w) / 8; else -> 0 }
+        val out = ByteArrayOutputStream()
+        var y = 0
+        while (y < h) {
+            val rows = minOf(64, h - y)
+            out.write(byteArrayOf(0x1D, 0x76, 0x30, 0x00,
+                (bprFull and 0xFF).toByte(), (bprFull shr 8).toByte(),
+                (rows and 0xFF).toByte(), (rows shr 8).toByte()))
+            for (r in 0 until rows) {
+                val row = ByteArray(bprFull)
+                for (bx in 0 until bpw) {
+                    var b = 0
+                    for (bit in 0 until 8) {
+                        if (gray[(y + r) * w + bx * 8 + bit] < 128f) b = b or (0x80 shr bit)
+                    }
+                    if (xoff + bx < bprFull) row[xoff + bx] = b.toByte()
+                }
+                out.write(row)
+            }
+            y += rows
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildJob(no: Int, list: List<Line>): ByteArray {
+        val colsA = if (widthIdx == 0) 32 else 48
+        val colsB = if (widthIdx == 0) 42 else 64
+        val dots = if (widthIdx == 0) 384 else 576
+        val out = ByteArrayOutputStream()
+        fun cmd(vararg b: Int) = out.write(ByteArray(b.size) { b[it].toByte() })
+        fun w(s: String) = out.write(clean(s).toByteArray(Charsets.ISO_8859_1))
+        fun style(sz: Sz, bold: Boolean, under: Boolean) {
+            cmd(0x1B, 0x4D, if (sz.fontB) 1 else 0)
+            cmd(0x1D, 0x21, ((sz.w - 1) shl 4) or (sz.h - 1))
+            cmd(0x1B, 0x45, if (bold) 1 else 0)
+            cmd(0x1B, 0x2D, if (under) 1 else 0)
+        }
+        fun plain() = style(sizes[1], false, false)
+
+        fun two(ln: Line) {
+            val ls = sizes[ln.size.coerceIn(0, sizes.size - 1)]
+            val rs = sizes[ln.rsize.coerceIn(0, sizes.size - 1)]
+            val l = fill(ln.text, no).trim()
+            val r = fill(ln.right, no).trim()
+            val total = if (ls.fontB && rs.fontB) colsB else colsA
+            val lw = l.length * ls.w
+            val rw = r.length * rs.w
+            val gap = if (ln.justify) total - lw - rw else maxOf(total / 2 - lw, 1)
+            cmd(0x1B, 0x61, 0)
+            if (gap >= 1 && lw + gap + rw <= total) {
+                style(ls, ln.bold, ln.under); w(l)
+                plain(); w(" ".repeat(gap))
+                style(rs, ln.rbold, ln.runder); w(r)
+                plain(); w("\n")
+            } else {
+                style(ls, ln.bold, ln.under)
+                for (t in wrapText(l, total / ls.w)) w(t + "\n")
+                if (r.isNotEmpty()) {
+                    cmd(0x1B, 0x61, if (ln.justify) 2 else 0)
+                    style(rs, ln.rbold, ln.runder)
+                    for (t in wrapText(r, total / rs.w)) w(t + "\n")
+                }
+            }
+            cmd(0x1B, 0x61, 0)
+            plain()
+        }
+
+        cmd(0x1B, 0x40) // reset
+        for (ln in list) {
+            when (ln.kind) {
+                IMAGE -> {
+                    cmd(0x1B, 0x61, 0); plain()
+                    imageRaster(ln, dots)?.let { out.write(it) }
+                }
+                SPECIAL -> {
+                    cmd(0x1B, 0x61, 0); plain()
+                    out.write(specialRaster(ln, no, dots))
+                }
+                LINE -> {
+                    cmd(0x1B, 0x61, 0); plain()
+                    w(repeatTo(fill(ln.text, no), colsA) + "\n")
+                }
+                TWO -> two(ln)
+                else -> {
+                    val sz = sizes[ln.size.coerceIn(0, sizes.size - 1)]
+                    val c = (if (sz.fontB) colsB else colsA) / sz.w
+                    style(sz, ln.bold, ln.under)
+                    cmd(0x1B, 0x61, ln.align.coerceIn(0, 2))
+                    for (t in wrapText(fill(ln.text, no), c)) w(t + "\n")
+                }
+            }
+        }
+        plain()
+        cmd(0x1B, 0x61, 0)
+        w("\n\n\n\n")
+        if (cutPaper) cmd(0x1D, 0x56, 0x42, 0x00)
+        return out.toByteArray()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendToPrinter(data: ByteArray, okMsg: String, onOk: () -> Unit = {}) {
+        val device = devices.getOrNull(printerIdx)
+        if (device == null) { toast("Pair printer di pengaturan Bluetooth dulu"); return }
+        Thread {
+            try {
+                synchronized(sockLock) {
+                    fun open(): BluetoothSocket {
+                        try { sock?.close() } catch (_: Exception) {}
+                        val s = device.createRfcommSocketToServiceRecord(sppUuid)
+                        s.connect()
+                        sock = s
+                        return s
+                    }
+                    val live = sock?.takeIf { it.isConnected && it.remoteDevice.address == device.address }
+                    var s: BluetoothSocket = live ?: open()
+                    try {
+                        s.outputStream.write(data)
+                        s.outputStream.flush()
+                    } catch (e: Exception) {
+                        s = open()
+                        s.outputStream.write(data)
+                        s.outputStream.flush()
+                    }
+                    Thread.sleep(1500)
+                    if (!autoConnect) {
+                        try { s.close() } catch (_: Exception) {}
+                        sock = null
+                    }
+                }
+                onOk()
+                runOnUiThread { toast(okMsg) }
+            } catch (e: Exception) {
+                synchronized(sockLock) {
+                    try { sock?.close() } catch (_: Exception) {}
+                    sock = null
+                }
+                runOnUiThread { toast("Gagal print: ${e.message}") }
+            }
+        }.start()
+    }
+
+    private fun printTemplate(t: Tpl) {
+        if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
+        saveLibrary()
+        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        val no = prefs.getInt("myno", 1)
+        val data = try {
+            buildJob(no, t.items)
+        } catch (e: Exception) {
+            toast("Gagal menyusun struk: ${e.message}")
+            return
+        }
+        sendToPrinter(data, "Selesai dicetak") {
+            prefs.edit().putInt("myno", no + 1).apply()
+            logPrint()
+        }
+    }
+
+    private fun feedPaper() {
+        sendToPrinter(byteArrayOf(0x1B, 0x40, 0x0A, 0x0A, 0x0A, 0x0A), "Kertas dimasukkan")
+    }
+
+    private fun shareText() {
+        val cols = if (widthIdx == 0) 32 else 48
+        val no = getSharedPreferences("struk", MODE_PRIVATE).getInt("myno", 1)
+        val sb = StringBuilder()
+        for (ln in lines) {
+            when (ln.kind) {
+                IMAGE -> sb.append("[gambar]\n")
+                LINE -> sb.append(repeatTo(fill(ln.text, no), cols)).append('\n')
+                TWO -> {
+                    val l = fill(ln.text, no).trim()
+                    val r = fill(ln.right, no).trim()
+                    if (l.length + r.length + 1 <= cols) sb.append(l).append(" ".repeat(cols - l.length - r.length)).append(r)
+                    else sb.append(l).append("  ").append(r)
+                    sb.append('\n')
+                }
+                else -> for (t in wrapText(fill(ln.text, no), cols)) sb.append(t).append('\n')
+            }
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, sb.toString())
+        }
+        startActivity(Intent.createChooser(send, "Bagikan"))
+    }
+
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+}
