@@ -548,9 +548,16 @@ class MainActivity : AppCompatActivity() {
                     conn = s
                     os = s.outputStream
                 }
-                os.write(data)
-                os.flush()
-                Thread.sleep(1500)
+                                var off = 0
+                while (off < data.size) {
+                    val n = minOf(1024, data.size - off)
+                    os.write(data, off, n)
+                    os.flush()
+                    off += n
+                    Thread.sleep(20)
+                }
+                Thread.sleep(1500L + data.size / 12)
+    
                 runOnUiThread { toast("Selesai dicetak") }
             } catch (e: Exception) {
                 runOnUiThread { toast("Gagal print: ${e.message}") }
