@@ -7,26 +7,20 @@
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <application
         android:label="Thermal Print"
-                android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/Theme.AppCompat.Light.DarkActionBar">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity
+            android:name=".StrukActivity"
+            android:exported="true"
+            android:label="Thermal Print"
+            android:theme="@style/Theme.AppCompat.Light.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-                <activity android:name=".NotaActivity" android:exported="true" android:label="Nota Penjualan">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-        <activity android:name=".StrukActivity" android:exported="true" android:label="Struk dari File">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+        <activity android:name=".MainActivity" android:exported="false" android:label="Cetak Dokumen" />
+        <activity android:name=".NotaActivity" android:exported="false" android:label="Nota Penjualan" />
     </application>
 </manifest>
