@@ -1902,15 +1902,12 @@ class StrukActivity : AppCompatActivity() {
                     }
                     val live = sock?.takeIf { it.isConnected && it.remoteDevice.address == device.address }
                     var s: BluetoothSocket = live ?: open()
-                    try {
-                        s.outputStream.write(data)
-                        s.outputStream.flush()
+                                        try {
+                        writeSlow(s.outputStream, data)
                     } catch (e: Exception) {
                         s = open()
-                        s.outputStream.write(data)
-                        s.outputStream.flush()
-                    }
-                    Thread.sleep(1500)
+                        writeSlow(s.outputStream, data)
+                                        }
                     if (!autoConnect) {
                         try { s.close() } catch (_: Exception) {}
                         sock = null
@@ -1927,7 +1924,17 @@ class StrukActivity : AppCompatActivity() {
             }
         }.start()
     }
-
+    private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
+        var off = 0
+        while (off < data.size) {
+            val n = minOf(1024, data.size - off)
+            os.write(data, off, n)
+            os.flush()
+            off += n
+            Thread.sleep(20)
+        }
+        Thread.sleep(1500L + data.size / 12)
+    }
     private fun printTemplate(t: Tpl) {
         if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
         saveLibrary()
