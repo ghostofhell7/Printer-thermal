@@ -1924,7 +1924,7 @@ class StrukActivity : AppCompatActivity() {
             }
         }.start()
     }
-        private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
+            private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
         var off = 0
         var sinceBreak = 0
         while (off < data.size) {
@@ -1940,7 +1940,7 @@ class StrukActivity : AppCompatActivity() {
             }
         }
         Thread.sleep(3000L + data.size / 20)
-        }
+            }
     }
     private fun printTemplate(t: Tpl) {
         if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
