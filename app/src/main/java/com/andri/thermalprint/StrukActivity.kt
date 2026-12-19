@@ -1886,7 +1886,7 @@ class StrukActivity : AppCompatActivity() {
         return out.toByteArray()
     }
 
-    @SuppressLint("MissingPermission")
+        @SuppressLint("MissingPermission")
     private fun sendToPrinter(data: ByteArray, okMsg: String, onOk: () -> Unit = {}) {
         val device = devices.getOrNull(printerIdx)
         if (device == null) { toast("Pair printer di pengaturan Bluetooth dulu"); return }
@@ -1902,12 +1902,12 @@ class StrukActivity : AppCompatActivity() {
                     }
                     val live = sock?.takeIf { it.isConnected && it.remoteDevice.address == device.address }
                     var s: BluetoothSocket = live ?: open()
-                                        try {
+                    try {
                         writeSlow(s.outputStream, data)
                     } catch (e: Exception) {
                         s = open()
                         writeSlow(s.outputStream, data)
-                                        }
+                    }
                     if (!autoConnect) {
                         try { s.close() } catch (_: Exception) {}
                         sock = null
@@ -1924,7 +1924,8 @@ class StrukActivity : AppCompatActivity() {
             }
         }.start()
     }
-            private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
+
+    private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
         var off = 0
         var sinceBreak = 0
         while (off < data.size) {
@@ -1940,8 +1941,8 @@ class StrukActivity : AppCompatActivity() {
             }
         }
         Thread.sleep(3000L + data.size / 20)
-            }
     }
+
     private fun printTemplate(t: Tpl) {
         if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
         saveLibrary()
