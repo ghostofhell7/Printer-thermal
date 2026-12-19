@@ -548,16 +548,7 @@ class MainActivity : AppCompatActivity() {
                     conn = s
                     os = s.outputStream
                 }
-                                var off = 0
-                while (off < data.size) {
-                    val n = minOf(1024, data.size - off)
-                    os.write(data, off, n)
-                    os.flush()
-                    off += n
-                    Thread.sleep(20)
-                }
-                Thread.sleep(1500L + data.size / 12)
-    
+                sendPaced(os, data)
                 runOnUiThread { toast("Selesai dicetak") }
             } catch (e: Exception) {
                 runOnUiThread { toast("Gagal print: ${e.message}") }
@@ -567,5 +558,22 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+        private fun sendPaced(os: OutputStream, data: ByteArray) {
+        var off = 0
+        var sinceBreak = 0
+        while (off < data.size) {
+            val n = minOf(512, data.size - off)
+            os.write(data, off, n)
+            os.flush()
+            off += n
+            sinceBreak += n
+            Thread.sleep(35)
+            if (sinceBreak >= 40000) {
+                Thread.sleep(2500)
+                sinceBreak = 0
+            }
+        }
+        Thread.sleep(3000L + data.size / 20)
+        }
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
 }
