@@ -1924,16 +1924,23 @@ class StrukActivity : AppCompatActivity() {
             }
         }.start()
     }
-    private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
+        private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
         var off = 0
+        var sinceBreak = 0
         while (off < data.size) {
-            val n = minOf(1024, data.size - off)
+            val n = minOf(512, data.size - off)
             os.write(data, off, n)
             os.flush()
             off += n
-            Thread.sleep(20)
+            sinceBreak += n
+            Thread.sleep(35)
+            if (sinceBreak >= 40000) {
+                Thread.sleep(2500)
+                sinceBreak = 0
+            }
         }
-        Thread.sleep(1500L + data.size / 12)
+        Thread.sleep(3000L + data.size / 20)
+        }
     }
     private fun printTemplate(t: Tpl) {
         if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
