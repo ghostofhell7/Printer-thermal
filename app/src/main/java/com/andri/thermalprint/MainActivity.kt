@@ -286,7 +286,42 @@ class MainActivity : AppCompatActivity() {
 
         if (hasBtPermission()) loadPrinters() else askPerm.launch(Manifest.permission.BLUETOOTH_CONNECT)
     }
+    private fun handleIntent(i: android.content.Intent?) {
+        if (i == null) return
+        val note = i.getStringExtra("note")
+        if (note != null) {
+            setParas(note.replace("\r\n", "\n").split("\n").map { Para(it, false, 0) })
+            tvInfo.text = "Catatan"
+            return
+        }
+        var uri: Uri? = i.getStringExtra("open_uri")?.let { Uri.parse(it) }
+        var kind = i.getIntExtra("open_kind", 0)
+        if (uri == null) {
+            uri = when (i.action) {
+                android.content.Intent.ACTION_SEND ->
+                    if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(android.content.Intent.EXTRA_STREAM, Uri::class.java)
+                    else i.getParcelableExtra<Uri>(android.content.Intent.EXTRA_STREAM)
+                android.content.Intent.ACTION_VIEW -> i.data
+                else -> null
+            }
+        }
+        if (uri == null) return
+        if (kind == 0) kind = guessKind(uri, i.type)
+        pendingKind = kind
+        onFilePicked(uri)
+    }
 
+    private fun guessKind(uri: Uri, mime: String?): Int {
+        val n = displayName(uri).lowercase()
+        val m = mime ?: ""
+        return when {
+            n.endsWith(".docx") || m.contains("wordprocessingml") -> 1
+            n.endsWith(".pdf") || m == "application/pdf" -> 2
+            n.endsWith(".xlsx") || m.contains("spreadsheetml") -> 3
+            n.endsWith(".db") || n.endsWith(".sqlite") -> 4
+            else -> 5
+        }
+    }
     // ---------- Util tampilan ----------
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -504,7 +539,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onFilePicked(uri: Uri) {
-        tvInfo.text = "Sumber: " + displayName(uri)
+           try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        val shownName = displayName(uri)
+        Recents.add(this, pendingKind, shownName, uri.toString())
+        tvInfo.text = "Sumber: " + shownName     
         when (pendingKind) {
             1 -> loadDocx(uri)
             2 -> loadPdf(uri)
@@ -1384,6 +1422,7 @@ class MainActivity : AppCompatActivity() {
                     os = sk.outputStream
                 }
                 sendPaced(os, data)
+                Recents.logPrint(this)
                 runOnUiThread { toast("Selesai dicetak") }
             } catch (e: Exception) {
                 runOnUiThread { toast("Gagal print: ${e.message}") }
