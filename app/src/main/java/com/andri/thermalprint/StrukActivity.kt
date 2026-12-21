@@ -2371,7 +2371,7 @@ class StrukActivity : AppCompatActivity() {
     }
 
     // Gambar: skala sesuai lebar, hitam-putih (opsional dithering), rata kiri/tengah/kanan
-    private fun imageRaster(ln: Line, dots: Int): ByteArray? {
+        private fun imageRaster(ln: Line, dots: Int): ByteArray? {
         val src = BitmapFactory.decodeFile(File(imagesDir, ln.text).path) ?: return null
         val w = ((dots * ln.size.coerceIn(10, 100) / 100) / 8 * 8).coerceAtLeast(8)
         val h = (src.height * w.toFloat() / src.width).toInt().coerceAtLeast(1)
@@ -2380,4 +2380,235 @@ class StrukActivity : AppCompatActivity() {
         for (y in 0 until h) for (x in 0 until w) {
             val px = scaled.getPixel(x, y)
             val a = Color.alpha(px) / 255f
-            val lum = 0.299f * Color.red(px) + 0.587f * Color.green(px) + 0.114f * Color.
+            val lum = 0.299f * Color.red(px) + 0.587f * Color.green(px) + 0.114f * Color.blue(px)
+            gray[y * w + x] = lum * a + 255f * (1f - a)
+        }
+        if (ln.dither) {
+            for (y in 0 until h) for (x in 0 until w) {
+                val idx = y * w + x
+                val old = gray[idx]
+                val nv = if (old < 128f) 0f else 255f
+                gray[idx] = nv
+                val err = old - nv
+                if (x + 1 < w) gray[idx + 1] += err * 7f / 16f
+                if (y + 1 < h) {
+                    if (x > 0) gray[idx + w - 1] += err * 3f / 16f
+                    gray[idx + w] += err * 5f / 16f
+                    if (x + 1 < w) gray[idx + w + 1] += err * 1f / 16f
+                }
+            }
+        }
+        val bprFull = dots / 8
+        val bpw = w / 8
+        val xoff = when (ln.align) { 1 -> (dots - w) / 2 / 8; 2 -> (dots - w) / 8; else -> 0 }
+        val out = ByteArrayOutputStream()
+        var y = 0
+        while (y < h) {
+            val rows = minOf(64, h - y)
+            out.write(byteArrayOf(0x1D, 0x76, 0x30, 0x00,
+                (bprFull and 0xFF).toByte(), (bprFull shr 8).toByte(),
+                (rows and 0xFF).toByte(), (rows shr 8).toByte()))
+            for (r in 0 until rows) {
+                val row = ByteArray(bprFull)
+                for (bx in 0 until bpw) {
+                    var b = 0
+                    for (bit in 0 until 8) {
+                        if (gray[(y + r) * w + bx * 8 + bit] < 128f) b = b or (0x80 shr bit)
+                    }
+                    if (xoff + bx < bprFull) row[xoff + bx] = b.toByte()
+                }
+                out.write(row)
+            }
+            y += rows
+        }
+        return out.toByteArray()
+    }
+
+    private fun buildJob(no: Int, list: List<Line>): ByteArray {
+        val colsA = if (widthIdx == 0) 32 else 48
+        val colsB = if (widthIdx == 0) 42 else 64
+        val dots = if (widthIdx == 0) 384 else 576
+        val out = ByteArrayOutputStream()
+        fun cmd(vararg b: Int) = out.write(ByteArray(b.size) { b[it].toByte() })
+        fun w(s: String) = out.write(clean(s).toByteArray(Charsets.ISO_8859_1))
+        fun style(sz: Sz, bold: Boolean, under: Boolean) {
+            cmd(0x1B, 0x4D, if (sz.fontB) 1 else 0)
+            cmd(0x1D, 0x21, ((sz.w - 1) shl 4) or (sz.h - 1))
+            cmd(0x1B, 0x45, if (bold) 1 else 0)
+            cmd(0x1B, 0x2D, if (under) 1 else 0)
+        }
+        fun plain() = style(sizes[1], false, false)
+
+        fun two(ln: Line) {
+            val ls = sizes[ln.size.coerceIn(0, sizes.size - 1)]
+            val rs = sizes[ln.rsize.coerceIn(0, sizes.size - 1)]
+            val l = fill(ln.text, no).trim()
+            val r = fill(ln.right, no).trim()
+            val total = if (ls.fontB && rs.fontB) colsB else colsA
+            val lw = l.length * ls.w
+            val rw = r.length * rs.w
+            val gap = if (ln.justify) total - lw - rw else maxOf(total / 2 - lw, 1)
+            cmd(0x1B, 0x61, 0)
+            if (gap >= 1 && lw + gap + rw <= total) {
+                style(ls, ln.bold, ln.under); w(l)
+                plain(); w(" ".repeat(gap))
+                style(rs, ln.rbold, ln.runder); w(r)
+                plain(); w("\n")
+            } else {
+                style(ls, ln.bold, ln.under)
+                for (t in wrapText(l, total / ls.w)) w(t + "\n")
+                if (r.isNotEmpty()) {
+                    cmd(0x1B, 0x61, if (ln.justify) 2 else 0)
+                    style(rs, ln.rbold, ln.runder)
+                    for (t in wrapText(r, total / rs.w)) w(t + "\n")
+                }
+            }
+            cmd(0x1B, 0x61, 0)
+            plain()
+        }
+
+        cmd(0x1B, 0x40) // reset
+        for (ln in list) {
+            when (ln.kind) {
+                IMAGE -> {
+                    cmd(0x1B, 0x61, 0); plain()
+                    imageRaster(ln, dots)?.let { out.write(it) }
+                }
+                SPECIAL -> {
+                    cmd(0x1B, 0x61, 0); plain()
+                    out.write(specialRaster(ln, no, dots))
+                }
+                LINE -> {
+                    cmd(0x1B, 0x61, 0); plain()
+                    w(repeatTo(fill(ln.text, no), colsA) + "\n")
+                }
+                TWO -> two(ln)
+                else -> {
+                    val sz = sizes[ln.size.coerceIn(0, sizes.size - 1)]
+                    val c = (if (sz.fontB) colsB else colsA) / sz.w
+                    style(sz, ln.bold, ln.under)
+                    cmd(0x1B, 0x61, ln.align.coerceIn(0, 2))
+                    for (t in wrapText(fill(ln.text, no), c)) w(t + "\n")
+                }
+            }
+        }
+        plain()
+        cmd(0x1B, 0x61, 0)
+        w("\n\n\n\n")
+        if (cutPaper) cmd(0x1D, 0x56, 0x42, 0x00)
+        return out.toByteArray()
+    }
+
+    private fun writeSlow(os: java.io.OutputStream, data: ByteArray) {
+        var off = 0
+        var sinceBreak = 0
+        while (off < data.size) {
+            val n = minOf(512, data.size - off)
+            os.write(data, off, n)
+            os.flush()
+            off += n
+            sinceBreak += n
+            Thread.sleep(35)
+            if (sinceBreak >= 40000) {
+                Thread.sleep(2500)
+                sinceBreak = 0
+            }
+        }
+        Thread.sleep(3000L + data.size / 20)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendToPrinter(data: ByteArray, okMsg: String, onOk: () -> Unit = {}) {
+        val device: BluetoothDevice? = devices.getOrNull(printerIdx) ?: try {
+            lastAddr()?.let { btAdapter()?.getRemoteDevice(it) }
+        } catch (e: Exception) {
+            null
+        }
+        if (device == null) { toast("Pair printer di pengaturan Bluetooth dulu"); return }
+        toast("Mencetak...")
+        Thread {
+            try {
+                synchronized(sockLock) {
+                    fun open(): BluetoothSocket {
+                        try { sock?.close() } catch (_: Exception) {}
+                        val s = device.createRfcommSocketToServiceRecord(sppUuid)
+                        s.connect()
+                        sock = s
+                        return s
+                    }
+                    val live = sock?.takeIf { it.isConnected && it.remoteDevice.address == device.address }
+                    var s: BluetoothSocket = live ?: open()
+                    try {
+                        writeSlow(s.outputStream, data)
+                    } catch (e: Exception) {
+                        s = open()
+                        writeSlow(s.outputStream, data)
+                    }
+                    if (!autoConnect) {
+                        try { s.close() } catch (_: Exception) {}
+                        sock = null
+                    }
+                }
+                connState = if (autoConnect) 2 else 0
+                onOk()
+                runOnUiThread { toast(okMsg); refreshStatus() }
+            } catch (e: Exception) {
+                synchronized(sockLock) {
+                    try { sock?.close() } catch (_: Exception) {}
+                    sock = null
+                }
+                connState = 3
+                runOnUiThread { toast("Gagal print: ${e.message}"); refreshStatus() }
+            }
+        }.start()
+    }
+
+    private fun printTemplate(t: Tpl) {
+        if (t.items.isEmpty()) { toast("Struk masih kosong"); return }
+        saveLibrary()
+        val prefs = getSharedPreferences("struk", MODE_PRIVATE)
+        val no = prefs.getInt("myno", 1)
+        val data = try {
+            buildJob(no, t.items)
+        } catch (e: Exception) {
+            toast("Gagal menyusun struk: ${e.message}")
+            return
+        }
+        sendToPrinter(data, "Selesai dicetak") {
+            prefs.edit().putInt("myno", no + 1).apply()
+            Recents.logPrint(this)
+            Recents.add(this, 6, t.name, "")
+        }
+    }
+
+    private fun feedPaper() {
+        sendToPrinter(byteArrayOf(0x1B, 0x40, 0x0A, 0x0A, 0x0A, 0x0A), "Kertas dimasukkan")
+    }
+
+    private fun shareText() {
+        val cols = if (widthIdx == 0) 32 else 48
+        val no = getSharedPreferences("struk", MODE_PRIVATE).getInt("myno", 1)
+        val sb = StringBuilder()
+        for (ln in lines) {
+            when (ln.kind) {
+                IMAGE -> sb.append("[gambar]\n")
+                LINE -> sb.append(repeatTo(fill(ln.text, no), cols)).append('\n')
+                TWO -> {
+                    val l = fill(ln.text, no).trim()
+                    val r = fill(ln.right, no).trim()
+                    if (l.length + r.length + 1 <= cols) sb.append(l).append(" ".repeat(cols - l.length - r.length)).append(r)
+                    else sb.append(l).append("  ").append(r)
+                    sb.append('\n')
+                }
+                else -> for (t in wrapText(fill(ln.text, no), cols)) sb.append(t).append('\n')
+            }
+        }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, sb.toString())
+        }
+        startActivity(Intent.createChooser(send, "Bagikan"))
+    }
+
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+}
